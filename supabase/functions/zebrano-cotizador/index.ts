@@ -19,6 +19,10 @@ const PROMPT_RENDER = (p) => `Professional interior design photograph for a high
 const PROMPT_RENDER_BASE = (p) => `Turn this 3D model of custom furniture into a photorealistic interior design photograph for a catalog. Keep EXACTLY the same furniture geometry, proportions, number of modules, doors, drawers, shelves and the same camera angle. Apply real materials (${p}). Replace the plain background with the room type named in the description, warm natural daylight, soft shadows, tasteful decor that never covers the furniture. Magazine quality. No text, no watermark.`.slice(0, 3900);
 // Cambio pedido sobre un render ya hecho: se edita esa foto (misma escena) en lugar de generar otra.
 const PROMPT_EDIT = (c) => `Edit this interior photograph of custom furniture. Keep the room, camera, lighting and the furniture geometry exactly the same; apply ONLY this change: ${c}. Photorealistic, no text, no watermark.`.slice(0, 3900);
+// v80 (07/12/2026): con foto del lugar, el render se arma SOBRE esa foto (misma camara, paredes y orden de izquierda a derecha).
+const PROMPT_LUGAR = (p) => `This is a real photo of the client's room. Install the custom furniture described below INSIDE THIS EXACT PHOTO. Keep the same camera position, perspective, walls, window, door, floor and ceiling. Do NOT mirror or flip the image: left stays left, right stays right. Place every module where the description says, in the same left-to-right order as seen in the photo, with the described sizes, doors and drawers. Furniture: ${p}. Photorealistic, natural light, no text, no watermark.`;
+const PK = Deno.env.get("POLLINATIONS_API_KEY") ?? "";
+const MODELOS_EDIT = (Deno.env.get("COTIZADOR_EDIT_MODELS") || "kontext,klein").split(",").map((x) => x.trim()).filter(Boolean);
 const VISION_OPENAI = Deno.env.get("COTIZADOR_OPENAI_VISION_MODEL") || "gpt-5.5";
 const MODELOS_IMG = (Deno.env.get("COTIZADOR_IMG_MODELS") || "gpt-image-2,gpt-image-1.5,gpt-image-1-mini").split(",").map((x) => x.trim()).filter(Boolean);
 const b64aBytes = (b) => Uint8Array.from(atob(b), (c) => c.charCodeAt(0));
@@ -36,7 +40,7 @@ async function openaiImg(model, prompt, base = null, modo = "3d") {
   if (base) {
     // Edicion: la imagen del modelo 3D manda la geometria.
     const fd = new FormData();
-    fd.append("model", model); fd.append("prompt", modo === "foto" ? PROMPT_EDIT(prompt) : PROMPT_RENDER_BASE(prompt)); fd.append("size", "1536x1024"); fd.append("quality", "medium");
+    fd.append("model", model); fd.append("prompt", modo === "foto" ? PROMPT_EDIT(prompt) : modo === "lugar" ? PROMPT_LUGAR(prompt) : PROMPT_RENDER_BASE(prompt)); fd.append("size", "1536x1024"); fd.append("quality", "medium");
     fd.append("image[]", new Blob([b64aBytes(base)], { type: "image/png" }), "base.png");
     r = await fetch("https://api.openai.com/v1/images/edits", { method: "POST", headers: { Authorization: `Bearer ${OK}` }, body: fd, signal: AbortSignal.timeout(140000) });
   } else {
@@ -73,14 +77,32 @@ async function pollinationsImg(prompt) {
   return { bytes: new Uint8Array(await r.arrayBuffer()), ct: r.headers.get("content-type") };
 }
 
+// Edicion gratuita sobre una imagen publica (foto del lugar o render previo). Pide POLLINATIONS_API_KEY (enter.pollinations.ai, tier gratis).
+async function pollinationsEdit(model, prompt, url) {
+  if (!PK) throw new Error("POLLINATIONS_API_KEY no configurada");
+  const r = await fetch(`https://gen.pollinations.ai/image/${encodeURIComponent(prompt.slice(0, 1800))}?model=${model}&image=${encodeURIComponent(url)}&nologo=true&seed=7`, { headers: { Authorization: `Bearer ${PK}` }, signal: AbortSignal.timeout(120000) });
+  if (!r.ok || !(r.headers.get("content-type") || "").startsWith("image/")) throw new Error(`HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 160)}`);
+  return { bytes: new Uint8Array(await r.arrayBuffer()), ct: r.headers.get("content-type") };
+}
+
+// Ultima foto del lugar que subio el usuario en la sesion (la primera = pared 1).
+async function fotoLugar(sb, sid) {
+  const { data } = await sb.from("cotizacion_mensajes").select("imagenes").eq("sesion_id", sid).eq("rol", "user").order("created_at", { ascending: false }).limit(20);
+  return (data ?? []).find((m) => (m.imagenes ?? []).length)?.imagenes?.[0] ?? null;
+}
+
 // Render anterior en base64 (para editarlo con un cambio pedido).
 async function renderPrevio(url) {
   try { const b = new Uint8Array(await (await fetch(url, { signal: AbortSignal.timeout(30000) })).arrayBuffer()); let s = ""; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(s); } catch { return null; }
 }
 
-async function renderFoto(sb, prompt, base = null, modo = "3d", completo = null) {
+async function renderFoto(sb, prompt, base = null, modo = "3d", completo = null, urlBase = null) {
   // gpt-image-1 y dall-e-3 dejaron de existir para esta cuenta (desde el 02/11 todo caia en Pollinations).
-  const intentos = [...(base ? MODELOS_IMG.slice(0, 2).map((m) => [m + (modo === "foto" ? " (edición)" : " (desde 3D)"), () => openaiImg(m, prompt, base, modo)]) : []),
+  // urlBase: foto del lugar (modo "lugar") o render previo (modo "foto"): primero se edita esa imagen; el texto solo es el ultimo recurso.
+  if (urlBase && modo === "lugar" && !base) base = await renderPrevio(urlBase);
+  const pEdit = modo === "foto" ? PROMPT_EDIT(prompt) : PROMPT_LUGAR(completo || prompt);
+  const intentos = [...(urlBase ? MODELOS_EDIT.map((m) => [`pollinations-${m} (${modo === "foto" ? "edición" : "sobre tu foto"})`, () => pollinationsEdit(m, pEdit, urlBase)]) : []),
+    ...(base ? MODELOS_IMG.slice(0, 2).map((m) => [m + (modo === "foto" ? " (edición)" : modo === "lugar" ? " (sobre tu foto)" : " (desde 3D)"), () => openaiImg(m, prompt, base, modo)]) : []),
     ...MODELOS_IMG.map((m) => [m, () => openaiImg(m, completo || prompt)]),
     ["gemini-image", () => geminiImg(completo || prompt)], ["pollinations", () => pollinationsImg(completo || prompt)]];
   const errores = [];
@@ -689,7 +711,7 @@ LECTURA DE PLANOS (v67):
         const{data:d2}=await sb.from("cotizacion_diseno").select("render_prompt_actual,render_fotorrealista_url").eq("sesion_id",sid).maybeSingle();
         if(!d2?.render_prompt_actual)return json({ok:false,error:"Primero guardá el diseño."},400);
         const prompt=d2.render_prompt_actual+(body.cambio?` Change requested: ${String(body.cambio).slice(0,400)}.`:"");
-        const prev=body.cambio&&!base3d&&d2.render_fotorrealista_url?await renderPrevio(d2.render_fotorrealista_url):null;const{url:ru,error:re,modelo:rm,avisos:av}=prev?await renderFoto(sb,String(body.cambio).slice(0,400),prev,"foto",prompt):await renderFoto(sb,prompt,base3d);await reg({sesion_id:sid,modelo:rm??"render-error",renders:ru?1:0});
+        const prevUrl=body.cambio&&!base3d?d2.render_fotorrealista_url:null;const prev=prevUrl?await renderPrevio(prevUrl):null;const lugar=!prevUrl&&!base3d?await fotoLugar(sb,sid):null;const{url:ru,error:re,modelo:rm,avisos:av}=prevUrl?await renderFoto(sb,String(body.cambio).slice(0,400),prev,"foto",prompt,prevUrl):lugar?await renderFoto(sb,prompt,null,"lugar",null,lugar):await renderFoto(sb,prompt,base3d);await reg({sesion_id:sid,modelo:rm??"render-error",renders:ru?1:0});
         await sb.from("cotizacion_diseno").update({svg_aprobado:true,svg_aprobado_at:new Date().toISOString(),...(ru?{render_fotorrealista_url:ru,render_generado_at:new Date().toISOString()}:{})}).eq("sesion_id",sid);
         if(ru){const{data:rx}=await sb.from("cotizacion_resumen").select("id").eq("sesion_id",sid).maybeSingle();if(rx)await sb.from("cotizacion_resumen").update({render_url:ru}).eq("sesion_id",sid);else await sb.from("cotizacion_resumen").insert({sesion_id:sid,render_url:ru,costo_materiales:0,costo_herrajes:0,costo_mano_obra:0,costo_laqueado:0,costo_total_interno:0,margen_pct:0,precio_sugerido:0});}
         return json({ok:!!ru,sesion_id:sid,render_url:ru,modelo:rm??null,avisos:av??null,error:ru?null:`No se pudo generar el render (${re}). Podés cotizar igual.`});
@@ -707,7 +729,7 @@ LECTURA DE PLANOS (v67):
       }
       return json({ok:false,error:"accion desconocida"},400);
     }
-    if(aprobar_svg&&sid&&da){if(!(await puedeRender()))return json({ok:true,sesion_id:sid,respuesta:SIN_RENDER,limite:true,canal:canalSeguro});const{url:ru,error:re,modelo:rm}=await renderFoto(sb,da.render_prompt_actual??"",base3d);await reg({sesion_id:sid,modelo:rm??"render-error",renders:ru?1:0});await sb.from("cotizacion_diseno").update({svg_aprobado:true,svg_aprobado_at:new Date().toISOString(),render_fotorrealista_url:ru,render_generado_at:ru?new Date().toISOString():null}).eq("sesion_id",sid);if(ru)await sb.from("cotizacion_resumen").upsert({sesion_id:sid,render_url:ru,costo_materiales:0,costo_herrajes:0,costo_mano_obra:0,costo_laqueado:0,costo_total_interno:0,margen_pct:35,precio_sugerido:0},{onConflict:"sesion_id"});const txt=ru?"Render listo. Lo aprobas para calcular el presupuesto?":`No pude generar el render (${re}). Igual podemos seguir: decime "cotizá" y calculo el presupuesto con el diseño aprobado.`;await sb.from("cotizacion_mensajes").insert({sesion_id:sid,rol:"agent",contenido:txt,imagenes:ru?[ru]:[]});return json({ok:true,sesion_id:sid,respuesta:txt,render_url:ru,svg_aprobado:true,render_error:re});}
+    if(aprobar_svg&&sid&&da){if(!(await puedeRender()))return json({ok:true,sesion_id:sid,respuesta:SIN_RENDER,limite:true,canal:canalSeguro});const lugar=base3d?null:await fotoLugar(sb,sid);const{url:ru,error:re,modelo:rm}=lugar?await renderFoto(sb,da.render_prompt_actual??"",null,"lugar",null,lugar):await renderFoto(sb,da.render_prompt_actual??"",base3d);await reg({sesion_id:sid,modelo:rm??"render-error",renders:ru?1:0});await sb.from("cotizacion_diseno").update({svg_aprobado:true,svg_aprobado_at:new Date().toISOString(),render_fotorrealista_url:ru,render_generado_at:ru?new Date().toISOString():null}).eq("sesion_id",sid);if(ru)await sb.from("cotizacion_resumen").upsert({sesion_id:sid,render_url:ru,costo_materiales:0,costo_herrajes:0,costo_mano_obra:0,costo_laqueado:0,costo_total_interno:0,margen_pct:35,precio_sugerido:0},{onConflict:"sesion_id"});const txt=ru?"Render listo. Lo aprobas para calcular el presupuesto?":`No pude generar el render (${re}). Igual podemos seguir: decime "cotizá" y calculo el presupuesto con el diseño aprobado.`;await sb.from("cotizacion_mensajes").insert({sesion_id:sid,rol:"agent",contenido:txt,imagenes:ru?[ru]:[]});return json({ok:true,sesion_id:sid,respuesta:txt,render_url:ru,svg_aprobado:true,render_error:re});}
     const iu=[];
     for(let i=0;i<imagenes_base64.length;i++){try{const b=Uint8Array.from(atob(imagenes_base64[i]),c=>c.charCodeAt(0));const pt=`sesiones/${sid}/img_${Date.now()}_${i}.jpg`;const{error}=await sb.storage.from("zebrano-proyectos").upload(pt,b,{contentType:"image/jpeg",upsert:true});if(!error){const{data:u}=sb.storage.from("zebrano-proyectos").getPublicUrl(pt);iu.push(u.publicUrl);}}catch{}}
     if(mensaje||iu.length>0){await sb.from("cotizacion_mensajes").insert({sesion_id:sid,rol:"user",contenido:mensaje??"(imagenes)",imagenes:iu});if(iu.length>0){const{data:s}=await sb.from("cotizacion_sesiones").select("imagenes_urls").eq("id",sid).single();await sb.from("cotizacion_sesiones").update({imagenes_urls:[...(s?.imagenes_urls??[]),...iu]}).eq("id",sid);}}
@@ -745,7 +767,7 @@ LECTURA DE PLANOS (v67):
     let texto=String(parsed?.respuesta_texto??raw);
     let svgGenerado=null,renderUrl=null,resumenCot=null;
     if(etapa==="diseno"&&parsed?.diseno_actualizado?.modulos?.length){const du=parsed.diseno_actualizado;const pr=revisar({modulos:du.modulos,tipo_trabajo:du.tipo_trabajo,preguntas:[]});const{data:sx}=await sb.from("cotizacion_sesiones").select("contexto_extra").eq("id",sid).maybeSingle();const cf=sx?.contexto_extra?.confirmado?sx.contexto_extra.confirmado_datos:null;const g=await guardarDiseno(aplicarConf(pr.modulos,cf),{tipo_trabajo:du.tipo_trabajo||undefined,ambiente:du.ambiente||undefined,estilo:du.estilo||sx?.contexto_extra?.estilo||"",terminacion:cf?cf.terminacion:du.terminacion?normTerm(du.terminacion):sx?.contexto_extra?.terminacion,mano_obra:du.mano_obra?.length?du.mano_obra:sx?.contexto_extra?.mano_obra});svgGenerado=g.svg;texto+=(pr.preguntas.length?"\n"+pr.preguntas.join(" "):"")+(g.svg?"\n\nDiseño actualizado: miralo en 3D a la derecha y aprobalo para generar el render.":"\n\nNo pude armar el diseño.");}
-    if(etapa==="render"&&parsed?.render_prompt){const newPrompt=String(parsed.render_prompt);await sb.from("cotizacion_diseno").update({render_prompt_actual:newPrompt}).eq("sesion_id",sid);if(!(await puedeRender())){texto+="\n\n"+SIN_RENDER;}else{const prev=!base3d&&da?.render_fotorrealista_url&&mensaje?await renderPrevio(da.render_fotorrealista_url):null;const{url,error:re,modelo:rm}=prev?await renderFoto(sb,String(mensaje).slice(0,400),prev,"foto"):await renderFoto(sb,newPrompt,base3d);await reg({sesion_id:sid,modelo:rm??"render-error",renders:url?1:0});renderUrl=url;if(renderUrl){await sb.from("cotizacion_diseno").update({render_fotorrealista_url:renderUrl,render_generado_at:new Date().toISOString()}).eq("sesion_id",sid);await sb.from("cotizacion_resumen").upsert({sesion_id:sid,render_url:renderUrl,costo_materiales:0,costo_herrajes:0,costo_mano_obra:0,costo_laqueado:0,costo_total_interno:0,margen_pct:35,precio_sugerido:0},{onConflict:"sesion_id"});texto+="\n\nRender listo. Lo aprobas para calcular el presupuesto?";}else{texto+=`\n\nNo pude generar el render (${re}). Igual podemos seguir: decime "cotizá" y calculo el presupuesto con el diseño aprobado.`;}}}
+    if(etapa==="render"&&parsed?.render_prompt){const newPrompt=String(parsed.render_prompt);await sb.from("cotizacion_diseno").update({render_prompt_actual:newPrompt}).eq("sesion_id",sid);if(!(await puedeRender())){texto+="\n\n"+SIN_RENDER;}else{const prevUrl=!base3d&&da?.render_fotorrealista_url&&mensaje?da.render_fotorrealista_url:null;const prev=prevUrl?await renderPrevio(prevUrl):null;const lugar=!prevUrl&&!base3d?await fotoLugar(sb,sid):null;const{url,error:re,modelo:rm}=prevUrl?await renderFoto(sb,String(mensaje).slice(0,400),prev,"foto",null,prevUrl):lugar?await renderFoto(sb,newPrompt,null,"lugar",null,lugar):await renderFoto(sb,newPrompt,base3d);await reg({sesion_id:sid,modelo:rm??"render-error",renders:url?1:0});renderUrl=url;if(renderUrl){await sb.from("cotizacion_diseno").update({render_fotorrealista_url:renderUrl,render_generado_at:new Date().toISOString()}).eq("sesion_id",sid);await sb.from("cotizacion_resumen").upsert({sesion_id:sid,render_url:renderUrl,costo_materiales:0,costo_herrajes:0,costo_mano_obra:0,costo_laqueado:0,costo_total_interno:0,margen_pct:35,precio_sugerido:0},{onConflict:"sesion_id"});texto+="\n\nRender listo. Lo aprobas para calcular el presupuesto?";}else{texto+=`\n\nNo pude generar el render (${re}). Igual podemos seguir: decime "cotizá" y calculo el presupuesto con el diseño aprobado.`;}}}
     // v59: el flujo es plano -> render -> presupuesto. Sin plano aprobado, los modulos que leyo el agente se muestran como plano primero.
     let etapaOut=etapa;
     if(etapa==="cotizacion"&&parsed?.datos?.modulos?.length&&!da?.svg_aprobado&&!/sin render/i.test(String(mensaje??""))){

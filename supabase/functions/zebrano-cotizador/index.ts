@@ -20,7 +20,7 @@ const PROMPT_RENDER_BASE = (p) => `Turn this 3D model of custom furniture into a
 // Cambio pedido sobre un render ya hecho: se edita esa foto (misma escena) en lugar de generar otra.
 const PROMPT_EDIT = (c) => `Edit this interior photograph of custom furniture. Keep the room, camera, lighting and the furniture geometry exactly the same; apply ONLY this change: ${c}. Photorealistic, no text, no watermark.`.slice(0, 3900);
 // v80 (07/12/2026): con foto del lugar, el render se arma SOBRE esa foto (misma camara, paredes y orden de izquierda a derecha).
-const PROMPT_LUGAR = (p) => `This is a real photo of the client's room. Install the custom furniture described below INSIDE THIS EXACT PHOTO. Keep the same camera position, perspective, walls, window, door, floor and ceiling. Do NOT mirror or flip the image: left stays left, right stays right. Place every module where the description says, in the same left-to-right order as seen in the photo, with the described sizes, doors and drawers. Furniture: ${p}. Photorealistic, natural light, no text, no watermark.`;
+const PROMPT_LUGAR = (p) => `This is a real photo of the client's room. Install the custom furniture described below INSIDE THIS EXACT PHOTO. Keep the same camera position, perspective, walls, window, door, floor and ceiling. Do NOT mirror or flip the image: left stays left, right stays right. Place every module where the description says, in the same left-to-right order as seen in the photo, with exactly the described sizes, number of doors and drawers. Do not add, remove or invent any cabinet, appliance, decor or object that is not described; everything else in the photo stays as it is. Furniture: ${p}. Photorealistic, no text, no watermark.`;
 const PK = Deno.env.get("POLLINATIONS_API_KEY") ?? "";
 const MODELOS_EDIT = (Deno.env.get("COTIZADOR_EDIT_MODELS") || "kontext,klein").split(",").map((x) => x.trim()).filter(Boolean);
 const VISION_OPENAI = Deno.env.get("COTIZADOR_OPENAI_VISION_MODEL") || "gpt-5.5";
@@ -85,11 +85,12 @@ async function pollinationsEdit(model, prompt, url) {
   return { bytes: new Uint8Array(await r.arrayBuffer()), ct: r.headers.get("content-type") };
 }
 
-// Ultima foto del lugar que subio el usuario en la sesion (la primera = pared 1).
-async function fotoLugar(sb, sid) {
-  const { data } = await sb.from("cotizacion_mensajes").select("imagenes").eq("sesion_id", sid).eq("rol", "user").order("created_at", { ascending: false }).limit(20);
-  return (data ?? []).find((m) => (m.imagenes ?? []).length)?.imagenes?.[0] ?? null;
+// Fotos del lugar (no planos ni bosquejos) que marco el lector, en orden: foto 1 = pared 1.
+async function fotosLugar(sb, sid) {
+  const { data } = await sb.from("cotizacion_sesiones").select("contexto_extra").eq("id", sid).maybeSingle();
+  return (data?.contexto_extra?.fotos_lugar ?? []).filter(Boolean);
 }
+const fotoLugar = async (sb, sid) => (await fotosLugar(sb, sid))[0] ?? null;
 
 // Render anterior en base64 (para editarlo con un cambio pedido).
 async function renderPrevio(url) {
@@ -636,7 +637,7 @@ Deno.serve(async(req)=>{
       }catch{return"";}};
       const leerPlano=async(imgs,msj)=>{
         const sys=`Sos el lector de planos de Zebrano, carpinteria a medida (Buenos Aires). Del plano, foto, bosquejo o texto, devolve SOLO este JSON:
-{"tipo_trabajo":"cocina|placard|vestidor|vanitory|biblioteca|mueble tv|escritorio|otro","ambiente":"","datos_cliente":{"nombre":"","telefono":"","email":""},"modulos":[{"nombre","familia":"bajo|alacena|columna|placard|cajonera|abierto","ancho_mm","alto_mm","prof_mm" (casco sin puerta),"puertas","cajones","estantes","frentes":"superpuestos|embutidos","zocalo_mm","patas","cantidad","material","terminaciones" (0-2 laterales a la vista, por cada unidad de cantidad: si solo los extremos llevan lateral, separa extremos y centrales en modulos distintos),"regrueso" (bool),"pared" (en que pared va: "Pared 1", "Pared 2"... o el nombre que use el usuario)}],"mano_obra":[{"etapa":"corte|canteado|armado|terminacion|instalacion","horas_estimadas","operarios"}],"terminacion":"melamina|laqueado sintetico|laqueado al agua|lustrado|sin definir","estilo":"en ingles para el render: color y terminacion que dijo el usuario (ej. all cabinets matte white) y estilo","preguntas":["dudas concretas que el usuario tiene que confirmar"]}
+{"tipo_trabajo":"cocina|placard|vestidor|vanitory|biblioteca|mueble tv|escritorio|otro","ambiente":"","datos_cliente":{"nombre":"","telefono":"","email":""},"modulos":[{"nombre","familia":"bajo|alacena|columna|placard|cajonera|abierto","ancho_mm","alto_mm","prof_mm" (casco sin puerta),"puertas","cajones","estantes","frentes":"superpuestos|embutidos","zocalo_mm","patas","cantidad","material","terminaciones" (0-2 laterales a la vista, por cada unidad de cantidad: si solo los extremos llevan lateral, separa extremos y centrales en modulos distintos),"regrueso" (bool),"pared" (en que pared va: "Pared 1", "Pared 2"... o el nombre que use el usuario)}],"mano_obra":[{"etapa":"corte|canteado|armado|terminacion|instalacion","horas_estimadas","operarios"}],"terminacion":"melamina|laqueado sintetico|laqueado al agua|lustrado|sin definir","estilo":"en ingles para el render: color y terminacion que dijo el usuario (ej. all cabinets matte white) y estilo","preguntas":["dudas concretas que el usuario tiene que confirmar"],"fotos_lugar":[un bool por imagen, en orden: true si es una foto real del ambiente donde va el mueble, false si es plano, bosquejo, render o foto de referencia]}
 Reglas: PAREDES: si el trabajo ocupa varias paredes (cocina en L o U, varias fotos, "en la pared opuesta", "a la izquierda de la puerta"), cada modulo lleva su "pared" en el orden en que el usuario las describe (cada foto que nombra es una pared distinta: foto 1 = Pared 1, segunda foto = Pared 2, tercera foto = Pared 3), y dentro de cada pared los modulos van de izquierda a derecha. Un modulo de piso a techo con cajones abajo, puertas y hueco de microondas u horno es UNA columna (familia columna): describilo en el nombre (ej. "Torre 3 cajones + hueco microondas"). Cada modulo tiene un nombre UNICO (ej. "Alacena 1", "Alacena 2"). El lateral de cierre de una heladera va como terminaciones del modulo sobre heladera. Las cotas escritas mandan; un mueble corrido se divide en cuerpos de hasta 2 m con varias puertas; "estantes" son los estantes de largo completo del cuerpo (si el cuerpo tiene 4 vanos con 2 estantes cada uno, son 2, no 8); si falta una medida usa estandar (bajo 720x550, alacena 700x350, placard 2400x580) y agregala en "preguntas". Frentes superpuestos salvo que se indique. Patas o zocalo solo si se indican (si no, pregunta). Material: nombre exacto de esta lista: ${PLACAS.map(p=>p.nombre).join(", ")}.
 Mano de obra (horas de reloj, jornada 7 h): referencia de Martin (11/11/2026), mueble TV bajo de 4 ml con 8 puertas: corte medio dia (3,5 h) con 1 persona (de la placa en crudo a todas las piezas cortadas), armado 1 dia y medio (10,5 h) con 2 personas (incluye el canteado); sin laqueado queda listo en 2 dias. Usa estos valores tal cual para muebles de ese tamaño y escala para otros. Laqueado o lustrado: etapa terminacion de 3 dias (21 h) con 1 persona (el pintor), fija, no depende de la superficie; con laqueado el mueble sale en 5 dias. referencia del taller: cocina de 4 ml de bajo + 2 ml de alacena = corte 3,5 h con 2 personas y armado 14 h con 2 personas; escalar por metros y complejidad. Si el usuario dio horas, usarlas exactas. Si lleva laqueado o lustrado, suma la etapa terminacion.
 LECTURA DE PLANOS (v67):
@@ -675,6 +676,7 @@ LECTURA DE PLANOS (v67):
         const L=await leerPlano(imagenes_base64,mensaje);
         if(L.error)return json({ok:false,sesion_id:sid,error:L.error},L.status);
         const{g,p,mo,term,modelo}=L;
+        {const fl=iu.filter((u,i)=>p.fotos_lugar?.[i]===true);const{data:sc}=await sb.from("cotizacion_sesiones").select("contexto_extra").eq("id",sid).maybeSingle();await sb.from("cotizacion_sesiones").update({contexto_extra:{...(sc?.contexto_extra??{}),fotos_lugar:fl}}).eq("id",sid);}
         const txt=`Leí ${g.mods.length} módulo${g.mods.length===1?"":"s"}. Revisalos en la tabla y aprobá el diseño para generar el render.${(p.preguntas??[]).length?"\nPara confirmar: "+p.preguntas.join(" "):""}`;
         await sb.from("cotizacion_mensajes").insert({sesion_id:sid,rol:"agent",contenido:txt,imagenes:[],metadata:{accion:"leer",_modelo:modelo}});
         return json({ok:true,sesion_id:sid,respuesta:txt,modulos:g.mods,mano_obra:mo,estilo:g.ctx.estilo,tipo_trabajo:p.tipo_trabajo,terminacion:term,preguntas:p.preguntas??[],svg_tecnico:g.svg});
@@ -708,13 +710,20 @@ LECTURA DE PLANOS (v67):
         return json({ok:true,sesion_id:sid,modulos:g.mods,svg_tecnico:g.svg});
       }
       if(accion==="render"){
-        const{data:d2}=await sb.from("cotizacion_diseno").select("render_prompt_actual,render_fotorrealista_url").eq("sesion_id",sid).maybeSingle();
+        const{data:d2}=await sb.from("cotizacion_diseno").select("render_prompt_actual,render_fotorrealista_url,render_urls,modulos").eq("sesion_id",sid).maybeSingle();
         if(!d2?.render_prompt_actual)return json({ok:false,error:"Primero guardá el diseño."},400);
         const prompt=d2.render_prompt_actual+(body.cambio?` Change requested: ${String(body.cambio).slice(0,400)}.`:"");
-        const prevUrl=body.cambio&&!base3d?d2.render_fotorrealista_url:null;const prev=prevUrl?await renderPrevio(prevUrl):null;const lugar=!prevUrl&&!base3d?await fotoLugar(sb,sid):null;const{url:ru,error:re,modelo:rm,avisos:av}=prevUrl?await renderFoto(sb,String(body.cambio).slice(0,400),prev,"foto",prompt,prevUrl):lugar?await renderFoto(sb,prompt,null,"lugar",null,lugar):await renderFoto(sb,prompt,base3d);await reg({sesion_id:sid,modelo:rm??"render-error",renders:ru?1:0});
-        await sb.from("cotizacion_diseno").update({svg_aprobado:true,svg_aprobado_at:new Date().toISOString(),...(ru?{render_fotorrealista_url:ru,render_generado_at:new Date().toISOString()}:{})}).eq("sesion_id",sid);
+        // v80: con fotos del lugar, un render por pared sobre su foto; un cambio edita cada render previo. Sin fotos, como antes (3D o texto).
+        const cambio=body.cambio?String(body.cambio).slice(0,400):"";const previos=cambio?(d2.render_urls?.length?d2.render_urls:[d2.render_fotorrealista_url]).filter(Boolean):[];
+        const fotos=cambio?[]:await fotosLugar(sb,sid);let rs;
+        if(previos.length)rs=await Promise.all(previos.map(async u=>renderFoto(sb,cambio,await renderPrevio(u),"foto",prompt,u)));
+        else if(fotos.length){const{data:s3}=await sb.from("cotizacion_sesiones").select("tipo_trabajo,contexto_extra").eq("id",sid).maybeSingle();const mods=(d2.modulos??[]).map(normMod),ps=[...new Set(mods.map(m=>m.pared||""))];
+          rs=(await Promise.all(fotos.map((f,k)=>{const ms=fotos.length===1?mods:mods.filter(m=>(m.pared||"")===ps[k]);return ms.length?renderFoto(sb,promptBase(ms,s3?.tipo_trabajo,s3?.contexto_extra?.estilo),null,"lugar",null,f):null;}))).filter(Boolean);}
+        if(!rs?.length)rs=[await renderFoto(sb,prompt,base3d)];
+        const urls=rs.map(r=>r.url).filter(Boolean),ru=urls[0]??null,rm=rs.find(r=>r.url)?.modelo,av=rs.map(r=>r.avisos||(r.url?null:r.error)).filter(Boolean).join(" | ")||null,re=rs.map(r=>r.error).filter(Boolean).join(" | ");await reg({sesion_id:sid,modelo:rm??"render-error",renders:urls.length});
+        await sb.from("cotizacion_diseno").update({svg_aprobado:true,svg_aprobado_at:new Date().toISOString(),...(ru?{render_fotorrealista_url:ru,render_urls:urls,render_generado_at:new Date().toISOString()}:{})}).eq("sesion_id",sid);
         if(ru){const{data:rx}=await sb.from("cotizacion_resumen").select("id").eq("sesion_id",sid).maybeSingle();if(rx)await sb.from("cotizacion_resumen").update({render_url:ru}).eq("sesion_id",sid);else await sb.from("cotizacion_resumen").insert({sesion_id:sid,render_url:ru,costo_materiales:0,costo_herrajes:0,costo_mano_obra:0,costo_laqueado:0,costo_total_interno:0,margen_pct:0,precio_sugerido:0});}
-        return json({ok:!!ru,sesion_id:sid,render_url:ru,modelo:rm??null,avisos:av??null,error:ru?null:`No se pudo generar el render (${re}). Podés cotizar igual.`});
+        return json({ok:!!ru,sesion_id:sid,render_url:ru,render_urls:urls,modelo:rm??null,avisos:av??null,error:ru?null:`No se pudo generar el render (${re}). Podés cotizar igual.`});
       }
       if(accion==="cotizar"){
         const{data:d2}=await sb.from("cotizacion_diseno").select("modulos").eq("sesion_id",sid).maybeSingle();

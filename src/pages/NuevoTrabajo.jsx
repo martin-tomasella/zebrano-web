@@ -62,11 +62,11 @@ export default function NuevoTrabajo() {
     const id = params.get('sesion')
     if (!id) return
     Promise.all([
-      supabase.from('cotizacion_diseno').select('modulos,svg_tecnico,render_fotorrealista_url').eq('sesion_id', id).maybeSingle(),
+      supabase.from('cotizacion_diseno').select('modulos,svg_tecnico,render_fotorrealista_url,render_urls').eq('sesion_id', id).maybeSingle(),
       supabase.from('cotizacion_sesiones').select('tipo_trabajo,contexto_extra').eq('id', id).maybeSingle(),
     ]).then(([{ data: d }, { data: se }]) => {
       const cx = se?.contexto_extra || {}
-      setSid(id); setModulos((d?.modulos || []).filter(m => m.puertas !== undefined)); setSvg(d?.svg_tecnico || null); setRender(d?.render_fotorrealista_url || null)
+      setSid(id); setModulos((d?.modulos || []).filter(m => m.puertas !== undefined)); setSvg(d?.svg_tecnico || null); setRender(d?.render_urls?.length ? d.render_urls : d?.render_fotorrealista_url ? [d.render_fotorrealista_url] : null)
       setManoObra(cx.mano_obra || []); setEstilo(cx.estilo || ''); setTipo(se?.tipo_trabajo || ''); setTerminacion(cx.terminacion || 'sin definir')
       setPaso(1)
     })
@@ -107,7 +107,7 @@ export default function NuevoTrabajo() {
   const pedirRender = (conCambio) => paso_('Generando el render (puede tardar un minuto)…', async () => {
     if (!conCambio) await guardar()
     const d = await llamar({ accion: 'render', sesion_id: sid, cambio: conCambio ? cambio : undefined, base_3d: conCambio ? undefined : visor3d.current?.captura() || undefined })
-    setRender(d.render_url); setCambio(''); setPaso(2)
+    setRender(d.render_urls?.length ? d.render_urls : d.render_url ? [d.render_url] : null); setCambio(''); setPaso(2)
   })
   const cotizar = (guardarAntes) => paso_('Calculando materiales, herrajes y mano de obra…', async () => {
     if (guardarAntes) await guardar()
@@ -207,7 +207,9 @@ export default function NuevoTrabajo() {
         </>}
 
         {paso === 2 && <Card>
-          {render ? <img src={render} alt="Render del mueble" style={{ width: '100%', maxHeight: 520, objectFit: 'contain', borderRadius: 10 }} /> : <p>No hay render; podés cotizar igual.</p>}
+          {render?.length ? render.map((u, i) => <figure key={u} style={{ margin: '0 0 12px' }}>
+            {render.length > 1 && <figcaption style={{ fontSize: 13, color: 'var(--z-text-2)', marginBottom: 4 }}>Pared {i + 1}</figcaption>}
+            <img src={u} alt={`Render del mueble${render.length > 1 ? ` - pared ${i + 1}` : ''}`} style={{ width: '100%', maxHeight: 520, objectFit: 'contain', borderRadius: 10 }} /></figure>) : <p>No hay render; podés cotizar igual.</p>}
           <div style={{ display: 'flex', gap: 10, marginTop: 14, flexWrap: 'wrap' }}>
             <input style={{ flex: '1 1 300px' }} value={cambio} onChange={e => setCambio(e.target.value)} placeholder="Pedir un cambio (ej.: tiradores negros, sin alacena del medio)" aria-label="Cambio del render" />
             <Btn variant="secondary" icon="edit" disabled={!!ocupado || !cambio.trim()} onClick={() => pedirRender(true)}>Rehacer render</Btn>

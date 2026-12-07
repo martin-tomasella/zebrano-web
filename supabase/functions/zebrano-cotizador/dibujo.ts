@@ -1,8 +1,8 @@
 // @ts-nocheck
-// v84 (07/12/2026): "render" exacto sin IA. Los módulos se dibujan en perspectiva sobre la foto del lugar con sus medidas,
+// v85 (07/12/2026): "render" exacto sin IA; lo dibuja la app (copia en zebrano-app/src/lib/dibujo.js) sobre cada foto con las 4 esquinas marcadas.
+// v84: Los módulos se dibujan en perspectiva sobre la foto del lugar con sus medidas,
 // puertas, cajones y huecos reales (secciones de abajo hacia arriba). La IA cambiaba puertas, medidas y artefactos.
 // Misma ubicación que el plano técnico (generarSVG) y que SuperposicionFoto.jsx.
-import { initWasm, Resvg } from "npm:@resvg/resvg-wasm@2.6.2";
 
 export function layoutPared(mods) {
   const esAlac = (m) => /alacena|a[eé]reo/i.test(`${m.familia ?? ""} ${m.nombre ?? ""}`);
@@ -95,43 +95,4 @@ export function tamImagen(b) {
     i += 2 + len;
   }
   return null;
-}
-
-// Dónde va el mueble en la foto: los 4 puntos marcados en la web (contexto_extra.superposicion[url]) o, si no hay,
-// una estimación de un modelo de visión. Se guardan para que el dibujo no cambie entre una vuelta y otra.
-async function estimarPuntos(callLLM, b64, ct, iw, ih, mods, W, H) {
-  const desc = mods.map((m) => `${m.nombre} ${m.ancho_mm}x${m.alto_mm} mm${m.ubicacion ? ` (${m.ubicacion})` : ""}`).join("; ");
-  const sys = `You locate where new custom furniture will be installed in a photo of a room. Return ONLY JSON {"bl":[x,y],"br":[x,y],"tr":[x,y],"tl":[x,y]} with coordinates normalized 0-1000 (x from the left edge, y from the top edge of the image).`;
-  const txt = `The furniture of this wall occupies a flat rectangle ON ONE WALL, ${W} mm wide and ${H} mm tall, whose bottom edge is at FLOOR level (even if the floor is hidden by a counter; points may be outside the image) and whose top edge is ${H} mm above the floor. Modules left to right: ${desc}. Give the four corners of that rectangle as they appear in the photo, following the wall's perspective: bottom-left, bottom-right, top-right, top-left. Use the tiles, ceiling line, doors and corners as scale.`;
-  const r = await callLLM([{ role: "user", content: [{ type: "image", source: { type: "base64", media_type: ct, data: b64 } }, { type: "text", text: txt }] }], sys);
-  const p = r.parsed;
-  if (!p?.bl || !p?.br || !p?.tr || !p?.tl) throw new Error(`No se pudo ubicar el mueble en la foto (${r.apiError ?? "respuesta sin puntos"})`);
-  return [p.bl, p.br, p.tr, p.tl].map(([x, y]) => [Number(x) * iw / 1000, Number(y) * ih / 1000]);
-}
-
-let resvgListo = null;
-// Una sola imagen con una pared debajo de la otra (el APK muestra una imagen). ancho: px de salida.
-export async function dibujarParedes({ sb, sid, fotos, mods, callLLM, subir, ancho = 1200 }) {
-  resvgListo ??= initWasm(fetch("https://cdn.jsdelivr.net/npm/@resvg/resvg-wasm@2.6.2/index_bg.wasm"));
-  await resvgListo;
-  const { data: s } = await sb.from("cotizacion_sesiones").select("contexto_extra").eq("id", sid).maybeSingle();
-  const cx = s?.contexto_extra ?? {}, sup = { ...(cx.superposicion ?? {}) };
-  const ps = [...new Set(mods.map((m) => m.pared || ""))];
-  const partes = (await Promise.all(fotos.map(async (url, k) => {
-    const ms = fotos.length === 1 ? mods : mods.filter((m) => (m.pared || "") === ps[k]);
-    if (!ms.length) return null;
-    const r = await fetch(url); if (!r.ok) throw new Error(`Foto ${k + 1}: HTTP ${r.status}`);
-    const b = new Uint8Array(await r.arrayBuffer()), ct = r.headers.get("content-type")?.startsWith("image/png") ? "image/png" : "image/jpeg";
-    const t = tamImagen(b); if (!t) throw new Error(`Foto ${k + 1}: formato no reconocido`);
-    let b64 = ""; for (let i = 0; i < b.length; i += 32768) b64 += String.fromCharCode(...b.subarray(i, i + 32768)); b64 = btoa(b64);
-    const { W, H } = layoutPared(ms);
-    if (!Array.isArray(sup[url]) || sup[url].length !== 4) sup[url] = await estimarPuntos(callLLM, b64, ct, t[0], t[1], ms, W, H);
-    return { svg: svgSobreFoto(`data:${ct};base64,${b64}`, t[0], t[1], sup[url], ms), iw: t[0], ih: t[1] };
-  }))).filter(Boolean);
-  await sb.from("cotizacion_sesiones").update({ contexto_extra: { ...cx, superposicion: sup } }).eq("id", sid);
-  let y = 0, cuerpo = "";
-  for (const p of partes) { const h = Math.round(p.ih * ancho / p.iw); cuerpo += `<svg x="0" y="${y}" width="${ancho}" height="${h}" viewBox="0 0 ${p.iw} ${p.ih}">${p.svg.replace(/^<svg[^>]*>|<\/svg>$/g, "")}</svg>`; y += h + 12; }
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${ancho}" height="${y - 12}" viewBox="0 0 ${ancho} ${y - 12}"><rect width="100%" height="100%" fill="#fff"/>${cuerpo}</svg>`;
-  const png = new Resvg(svg, { fitTo: { mode: "width", value: ancho } }).render().asPng();
-  return await subir(sb, png, "image/png");
 }

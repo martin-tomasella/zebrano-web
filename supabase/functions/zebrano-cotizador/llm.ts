@@ -61,15 +61,23 @@ export async function callLLM(msgs, system, opts = {}) {
   // Gemini 2.5 descuenta el razonamiento interno del tope de tokens: con despieces largos se cortaba
   const gem = (model) => openaiCompat("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", GK,
     model, msgs, system, { max_tokens: 32768, reasoning_effort: "low", response_format: { type: "json_object" } });
-  // v81 (07/12/2026): Gemini da 503 "high demand" seguido y era el unico gratis. Un reintento a los 4 s y despues gemini-3.5-flash-lite (cupo propio; 2.5-lite ya no se ofrece a cuentas nuevas).
+  // v82 (07/12/2026): Gemini da 503 "high demand" y es el unico gratis configurado. Se recorren varios modelos (cada uno tiene su capacidad),
+  // con un reintento a los 3 s ante 503/429/500; un modelo inexistente (404) se saltea. Lista configurable en COTIZADOR_GEMINI_MODELS.
   if (GK) intentos.push(["gemini", async () => {
-    const m = Deno.env.get("COTIZADOR_GEMINI_MODEL") || "gemini-2.5-flash";
-    try { return await gem(m); } catch (e) {
-      if (!/ (503|429|500):/.test(e.message)) throw e;
-      await new Promise((r) => setTimeout(r, 4000));
-      return await gem(m);
+    const lista = (Deno.env.get("COTIZADOR_GEMINI_MODELS") || `${Deno.env.get("COTIZADOR_GEMINI_MODEL") || "gemini-2.5-flash"},gemini-3.5-flash,gemini-3.5-flash-lite,gemini-2.5-pro,gemini-2.0-flash`)
+      .split(",").map((x) => x.trim()).filter(Boolean);
+    const errs = [];
+    for (const m of lista) {
+      for (let i = 0; i < 2; i++) {
+        try { return await gem(m); } catch (e) {
+          errs.push(e.message.slice(0, 90));
+          if (!/ (503|429|500):/.test(e.message)) break;
+          if (i === 0) await new Promise((r) => setTimeout(r, 3000));
+        }
+      }
     }
-  }], ["gemini-lite", () => gem("gemini-3.5-flash-lite")]);
+    throw new Error(errs.join(" / "));
+  }]);
   if (AK) intentos.push(["claude", () => claude(msgs, system)]);
   if (OK) intentos.push(["openai", () => openaiCompat("https://api.openai.com/v1/chat/completions", OK,
     opts.modeloOpenai || Deno.env.get("COTIZADOR_OPENAI_MODEL") || "gpt-4.1", msgs, system,

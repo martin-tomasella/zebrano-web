@@ -1,5 +1,8 @@
 # Changelog
 
+## 07/12/2026 — Render sobre la foto del lugar (en curso)
+- **Un render por pared sobre su foto** (cotizador v80/v80.1) y **superposición técnica sin IA** en Nuevo trabajo. Código en `main`; falta la clave `POLLINATIONS_API_KEY` y publicar `zebrano-cotizador`. Detalle y pasos: [docs/traspaso-render-sobre-foto-07-12-2026.md](docs/traspaso-render-sobre-foto-07-12-2026.md).
+
 ## 15/11/2026
 - **Cliente nuevo en Nuevo trabajo** (web y app v12): campos de nombre, teléfono y email. Se guardan en la cotización desde el primer paso y el cliente se da de alta al aprobarla, igual que antes con los clientes cargados en el texto.
 - **Datos de prueba de cotizaciones borrados**: las 2 consultas de prueba (una web del 14/11 y la cocina del 14/11 asignada a Alberto), con su actividad en la Oficina y su consumo de IA. Copia en el esquema `backup_20261115`. Los 18 clientes no se tocaron: salen de órdenes y presupuestos reales.

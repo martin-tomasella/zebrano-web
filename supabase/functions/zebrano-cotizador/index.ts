@@ -14,9 +14,9 @@ function json(data, status=200){return new Response(JSON.stringify(data),{status
 // Orden: OpenAI gpt-image-1 -> OpenAI dall-e-3 -> Gemini Image -> Pollinations. Si todos fallan se puede cotizar igual.
 const GK = Deno.env.get("GEMINI_API_KEY") ?? "";
 // v70 (11/11/2026): render de presentacion (para el presupuesto): foto de catalogo en un ambiente, no un alzado sobre fondo blanco.
-const PROMPT_RENDER = (p) => `Professional interior design photograph for a high-end custom furniture catalog. The furniture: ${p}. Show it installed in a styled, realistic room that fits it (kitchen, bedroom, living room or bathroom), eye-level 3/4 perspective, warm natural daylight from a window, soft shadows, tasteful decor (plants, books, ceramics, rug) that never covers the furniture. Photorealistic materials: real wood grain, matte melamine or satin lacquer, metal hardware. Magazine quality, sharp focus on the furniture. Keep the exact proportions, number of modules, doors, drawers and shelves described. No text, no labels, no watermark.`.slice(0, 3900);
+const PROMPT_RENDER = (p) => `Professional interior design photograph for a high-end custom furniture catalog. The furniture: ${p}. Show it installed in exactly the room type named in the description (never a different room), eye-level 3/4 perspective, warm natural daylight from a window, soft shadows, tasteful decor (plants, books, ceramics, rug) that never covers the furniture. Use EXACTLY the colors and materials described for every cabinet front and side (if it says white, all cabinets are white - no wood tones on the furniture); metal hardware. Magazine quality, sharp focus on the furniture. Keep the exact proportions, number of modules, doors, drawers and shelves described. No text, no labels, no watermark.`.slice(0, 3900);
 // Con la foto del modelo 3D del taller como base: misma geometria, vestida como foto de catalogo.
-const PROMPT_RENDER_BASE = (p) => `Turn this 3D model of custom furniture into a photorealistic interior design photograph for a catalog. Keep EXACTLY the same furniture geometry, proportions, number of modules, doors, drawers, shelves and the same camera angle. Apply real materials (${p}). Replace the plain background with a styled, realistic room that fits the furniture, warm natural daylight, soft shadows, tasteful decor that never covers the furniture. Magazine quality. No text, no watermark.`.slice(0, 3900);
+const PROMPT_RENDER_BASE = (p) => `Turn this 3D model of custom furniture into a photorealistic interior design photograph for a catalog. Keep EXACTLY the same furniture geometry, proportions, number of modules, doors, drawers, shelves and the same camera angle. Apply real materials (${p}). Replace the plain background with the room type named in the description, warm natural daylight, soft shadows, tasteful decor that never covers the furniture. Magazine quality. No text, no watermark.`.slice(0, 3900);
 // Cambio pedido sobre un render ya hecho: se edita esa foto (misma escena) en lugar de generar otra.
 const PROMPT_EDIT = (c) => `Edit this interior photograph of custom furniture. Keep the room, camera, lighting and the furniture geometry exactly the same; apply ONLY this change: ${c}. Photorealistic, no text, no watermark.`.slice(0, 3900);
 const VISION_OPENAI = Deno.env.get("COTIZADOR_OPENAI_VISION_MODEL") || "gpt-5.5";
@@ -78,76 +78,52 @@ async function renderPrevio(url) {
   try { const b = new Uint8Array(await (await fetch(url, { signal: AbortSignal.timeout(30000) })).arrayBuffer()); let s = ""; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(s); } catch { return null; }
 }
 
-async function renderFoto(sb, prompt, base = null, modo = "3d") {
+async function renderFoto(sb, prompt, base = null, modo = "3d", completo = null) {
   // gpt-image-1 y dall-e-3 dejaron de existir para esta cuenta (desde el 02/11 todo caia en Pollinations).
   const intentos = [...(base ? MODELOS_IMG.slice(0, 2).map((m) => [m + (modo === "foto" ? " (edición)" : " (desde 3D)"), () => openaiImg(m, prompt, base, modo)]) : []),
-    ...MODELOS_IMG.map((m) => [m, () => openaiImg(m, prompt)]),
-    ["gemini-image", () => geminiImg(prompt)], ["pollinations", () => pollinationsImg(prompt)]];
+    ...MODELOS_IMG.map((m) => [m, () => openaiImg(m, completo || prompt)]),
+    ["gemini-image", () => geminiImg(completo || prompt)], ["pollinations", () => pollinationsImg(completo || prompt)]];
   const errores = [];
   for (const [modelo, fn] of intentos) {
-    try { const { bytes, ct } = await fn(); return { url: await subir(sb, bytes, ct), error: null, modelo }; }
+    try { const { bytes, ct } = await fn(); if (errores.length) console.error("render fallback:", errores.join(" | ")); return { url: await subir(sb, bytes, ct), error: null, modelo }; }
     catch (e) { errores.push(`${modelo}: ${e.message}`); }
   }
   return { url: null, error: errores.join(" | ") };
 }
 
+// v79 (07/12/2026): un alzado por pared (cocinas en L/U), dibujado desde el piso: bajos y columnas apoyan en el piso,
+// alacenas colgadas (arriba alineadas con la columna de esa pared, o a 1450 mm), modulo sobre heladera a 1800 mm con el hueco marcado.
 async function generarSVG(diseno){
   try{
-    // Cocina: alacenas en la fila de arriba y bajos abajo (600 mm entre mesada y alacena), como un alzado.
-    const modulos=(diseno.modulos||[]).map(m=>({...m,fila:m.fila||(/alacena|a[eé]reo/i.test(`${m.nombre??""} ${m.detalles??""}`)?"alto":"bajo")}));
-    const dosFilas=modulos.some(m=>m.fila==="alto")&&modulos.some(m=>m.fila!=="alto");
-    const fila=f=>modulos.filter(m=>(m.fila==="alto")===(f==="alto"));
-    const topH=dosFilas?Math.max(...fila("alto").map(m=>Number(m.alto_mm)||0)):0,botH=dosFilas?Math.max(...fila("bajo").map(m=>Number(m.alto_mm)||0)):0;
-    const sumW=f=>fila(f).reduce((a,m)=>a+(Number(m.ancho_mm)||0),0);
-    const anchoMm=Math.max(Number(diseno.ancho_mm)||2500,dosFilas?Math.max(sumW("alto"),sumW("bajo")):0);
-    const altoMm=Math.max(Number(diseno.alto_mm)||2600,dosFilas?topH+600+botH:0);
-    const profMm=Number(diseno.prof_mm)||600;
-    const AREA_W=680,AREA_H=420,OFFSET_X=110,OFFSET_Y=55;
-    const escala=Math.min(AREA_W/anchoMm,AREA_H/altoMm);
-    let xA=OFFSET_X,xB=OFFSET_X,modulosSVG="",cotasModulos="";
-    for(const mod of modulos){
-      const enAlto=dosFilas&&mod.fila==="alto",x0=enAlto?xA:xB,y0=dosFilas&&!enAlto?OFFSET_Y+Math.round((topH+600)*escala):OFFSET_Y;
-      const w=Math.round(Number(mod.ancho_mm)*escala);
-      const h=Math.round(Number(mod.alto_mm||altoMm)*escala);
-      const detalles=(mod.detalles||"").toLowerCase();
-      const cx=x0+w/2;
-      modulosSVG+=`<rect x="${x0}" y="${y0}" width="${w}" height="${h}" fill="#f5f2ee" stroke="#333" stroke-width="1.5"/>`;
-      modulosSVG+=`<text x="${cx}" y="${y0+16}" text-anchor="middle" font-size="11" font-weight="bold" fill="#222" font-family="Arial">${mod.nombre||""}</text>`;
-      if(mod.material)modulosSVG+=`<text x="${cx}" y="${y0+28}" text-anchor="middle" font-size="9" fill="#888" font-family="Arial">${mod.material}</text>`;
-      if(detalles.includes("escritorio")||detalles.includes("tapa")){
-        const tapaPx=y0+h-Math.round(750*escala);
-        modulosSVG+=`<rect x="${x0+2}" y="${tapaPx}" width="${w-4}" height="${Math.round(18*escala)}" fill="#e8dfd0" stroke="#555" stroke-width="1"/>`;
-        modulosSVG+=`<text x="${cx}" y="${tapaPx+Math.round(12*escala)}" text-anchor="middle" font-size="8" fill="#555" font-family="Arial">tapa</text>`;
-        const modSupH=Math.round(600*escala);
-        modulosSVG+=`<rect x="${x0+2}" y="${y0+2}" width="${w-4}" height="${modSupH}" fill="#ede8e0" stroke="#555" stroke-width="0.8"/>`;
-        modulosSVG+=`<line x1="${cx}" y1="${y0+2}" x2="${cx}" y2="${y0+modSupH}" stroke="#666" stroke-width="0.6" stroke-dasharray="3,2"/>`;
-        modulosSVG+=`<text x="${cx}" y="${y0+modSupH/2+4}" text-anchor="middle" font-size="8" fill="#666" font-family="Arial">2p 600mm</text>`;
-        const espacioY=y0+modSupH,espacioH=tapaPx-espacioY;
-        if(espacioH>10){
-          const nLineas=Math.floor(w/8);
-          for(let i=0;i<nLineas;i++)modulosSVG+=`<line x1="${x0+4+i*8}" y1="${espacioY+4}" x2="${x0+4+i*8}" y2="${tapaPx-4}" stroke="#c4a882" stroke-width="0.5"/>`;
-          const step=Math.round(espacioH/3);
-          modulosSVG+=`<line x1="${x0+2}" y1="${espacioY+step}" x2="${x0+w-2}" y2="${espacioY+step}" stroke="#777" stroke-width="1.2"/>`;
-          modulosSVG+=`<line x1="${x0+2}" y1="${espacioY+step*2}" x2="${x0+w-2}" y2="${espacioY+step*2}" stroke="#777" stroke-width="1.2"/>`;
-        }
-      }
-      if(detalles.includes("corrediza")){
-        const nPuertas=detalles.includes("4")?4:detalles.includes("3")?3:2;
-        const wP=w/nPuertas;
-        for(let i=1;i<nPuertas;i++)modulosSVG+=`<line x1="${x0+wP*i}" y1="${y0}" x2="${x0+wP*i}" y2="${y0+h}" stroke="#555" stroke-width="0.8" stroke-dasharray="5,3"/>`;
-        for(let i=0;i<nPuertas;i++){const puerX=x0+wP*i+wP/2;modulosSVG+=`<rect x="${puerX-3}" y="${y0+h/2-12}" width="6" height="24" rx="2" fill="#aaa"/>`;}
-        modulosSVG+=`<text x="${cx}" y="${y0+h-10}" text-anchor="middle" font-size="9" fill="#666" font-family="Arial">${nPuertas} puertas corredizas</text>`;
-      }
-      const cotaY=y0-16;
-      cotasModulos+=`<line x1="${x0}" y1="${cotaY}" x2="${x0+w}" y2="${cotaY}" stroke="#2196F3" stroke-width="0.7"/>`;
-      cotasModulos+=`<line x1="${x0}" y1="${cotaY-3}" x2="${x0}" y2="${cotaY+3}" stroke="#2196F3" stroke-width="0.7"/>`;
-      cotasModulos+=`<line x1="${x0+w}" y1="${cotaY-3}" x2="${x0+w}" y2="${cotaY+3}" stroke="#2196F3" stroke-width="0.7"/>`;
-      cotasModulos+=`<text x="${cx}" y="${cotaY-5}" text-anchor="middle" font-size="10" fill="#2196F3" font-family="Arial">${mod.ancho_mm}mm</text>`;
-      if(enAlto)xA+=w;else xB+=w;
-    }
-    const totalW=Math.round(anchoMm*escala),totalH=Math.round(altoMm*escala);
-    const cotaAnchoY=OFFSET_Y+totalH+28,cotaAltoX=OFFSET_X-38;
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 600"><rect width="900" height="600" fill="white"/><text x="450" y="22" text-anchor="middle" font-size="13" font-weight="bold" fill="#111" font-family="Arial">Plano Tecnico - ${anchoMm}x${altoMm}x${profMm}mm</text>${modulosSVG}${cotasModulos}<line x1="${OFFSET_X}" y1="${cotaAnchoY}" x2="${OFFSET_X+totalW}" y2="${cotaAnchoY}" stroke="#333" stroke-width="0.8"/><line x1="${OFFSET_X}" y1="${cotaAnchoY-4}" x2="${OFFSET_X}" y2="${cotaAnchoY+4}" stroke="#333" stroke-width="0.8"/><line x1="${OFFSET_X+totalW}" y1="${cotaAnchoY-4}" x2="${OFFSET_X+totalW}" y2="${cotaAnchoY+4}" stroke="#333" stroke-width="0.8"/><text x="${OFFSET_X+totalW/2}" y="${cotaAnchoY+14}" text-anchor="middle" font-size="12" font-weight="bold" fill="#111" font-family="Arial">${anchoMm}mm</text><line x1="${cotaAltoX}" y1="${OFFSET_Y}" x2="${cotaAltoX}" y2="${OFFSET_Y+totalH}" stroke="#333" stroke-width="0.8"/><line x1="${cotaAltoX-4}" y1="${OFFSET_Y}" x2="${cotaAltoX+4}" y2="${OFFSET_Y}" stroke="#333" stroke-width="0.8"/><line x1="${cotaAltoX-4}" y1="${OFFSET_Y+totalH}" x2="${cotaAltoX+4}" y2="${OFFSET_Y+totalH}" stroke="#333" stroke-width="0.8"/><text x="${cotaAltoX-10}" y="${OFFSET_Y+totalH/2}" text-anchor="middle" font-size="12" font-weight="bold" fill="#111" font-family="Arial" transform="rotate(-90 ${cotaAltoX-10} ${OFFSET_Y+totalH/2})">${altoMm}mm</text><text x="${OFFSET_X+totalW+12}" y="${OFFSET_Y+18}" font-size="9" fill="#999" font-family="Arial">prof.${profMm}mm</text></svg>`;
+    const mods=diseno.modulos||[];
+    const paredes=[...new Set(mods.map(m=>m.pared||""))].map(p=>({p,ms:mods.filter(m=>(m.pared||"")===p)}));
+    const esAlac=m=>/alacena|a[eé]reo/i.test(`${m.familia??""} ${m.nombre??""}`)||m.fila==="alto";
+    const layout=paredes.map(({p,ms})=>{
+      const colTop=Math.max(0,...ms.filter(m=>!esAlac(m)&&Number(m.alto_mm)>=1500).map(m=>Number(m.alto_mm)));
+      let xA=0,xB=0;const cajas=[];
+      for(const m of ms){const w=Number(m.ancho_mm)||0,h=Number(m.alto_mm)||0;
+        if(esAlac(m)){const y0=/heladera/i.test(m.nombre??"")?1800:colTop&&colTop-h>=1300?colTop-h:1450;cajas.push({m,x:xA,y:y0,w,h,hel:/heladera/i.test(m.nombre??"")});xA+=w;}
+        else if(h>=1500){const x=Math.max(xA,xB);cajas.push({m,x,y:0,w,h});xA=xB=x+w;}
+        else{cajas.push({m,x:xB,y:0,w,h});xB+=w;}}
+      return{p,cajas,W:Math.max(1,...cajas.map(c=>c.x+c.w)),H:Math.max(1,...cajas.map(c=>c.y+c.h))};});
+    const PW=700,PH=380,escala=Math.min(PW/Math.max(...layout.map(l=>l.W)),PH/Math.max(...layout.map(l=>l.H)));
+    let out="",yTop=40;
+    layout.forEach((l,i)=>{
+      const hPx=Math.round(l.H*escala),X=110,piso=yTop+40+hPx,px=v=>Math.round(v*escala);
+      out+=`<text x="${X}" y="${yTop+12}" font-size="13" font-weight="bold" fill="#111" font-family="Arial">${l.p||(layout.length>1?`Pared ${i+1}`:"Alzado")} - ${l.W} mm</text>`;
+      out+=`<line x1="${X-10}" y1="${piso}" x2="${X+px(l.W)+10}" y2="${piso}" stroke="#999" stroke-width="1"/>`;
+      for(const c of l.cajas){const x0=X+px(c.x),w=px(c.w),h=px(c.h),y0=piso-px(c.y)-h,cx=x0+w/2,m=c.m;
+        if(c.hel)out+=`<rect x="${x0}" y="${y0+h}" width="${w}" height="${piso-y0-h}" fill="none" stroke="#bbb" stroke-dasharray="4,3"/><text x="${cx}" y="${piso-8}" text-anchor="middle" font-size="9" fill="#999" font-family="Arial">heladera</text>`;
+        out+=`<rect x="${x0}" y="${y0}" width="${w}" height="${h}" fill="#f5f2ee" stroke="#333" stroke-width="1.5"/>`;
+        const fz=(t,max)=>Math.max(6,Math.min(max,Math.floor(w/(String(t).length*0.58))));const pu=Number(String(m.detalles??"").match(/(\d+) puerta/)?.[1]||m.puertas||0);
+        if(pu>=2&&c.h<1500)out+=`<line x1="${cx}" y1="${y0}" x2="${cx}" y2="${y0+h}" stroke="#666" stroke-width="0.6" stroke-dasharray="3,2"/>`;
+        out+=`<text x="${cx}" y="${y0+14}" text-anchor="middle" font-size="${fz(m.nombre||"",10)}" font-weight="bold" fill="#222" font-family="Arial">${m.nombre||""}</text>`;
+        out+=`<text x="${cx}" y="${y0+26}" text-anchor="middle" font-size="${fz(m.detalles||"",8)}" fill="#888" font-family="Arial">${m.detalles||""}</text>`;
+        out+=`<text x="${cx}" y="${y0-4}" text-anchor="middle" font-size="9" fill="#2196F3" font-family="Arial">${c.w}x${c.h}</text>`;}
+      out+=`<line x1="${X}" y1="${piso+14}" x2="${X+px(l.W)}" y2="${piso+14}" stroke="#333" stroke-width="0.8"/><text x="${X+px(l.W)/2}" y="${piso+28}" text-anchor="middle" font-size="11" font-weight="bold" fill="#111" font-family="Arial">${l.W} mm</text>`;
+      out+=`<text x="${X-40}" y="${piso-hPx/2}" text-anchor="middle" font-size="11" fill="#111" font-family="Arial" transform="rotate(-90 ${X-40} ${piso-hPx/2})">${l.H} mm</text>`;
+      yTop=piso+50;});
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 ${yTop}"><rect width="900" height="${yTop}" fill="white"/><text x="450" y="22" text-anchor="middle" font-size="14" font-weight="bold" fill="#111" font-family="Arial">Plano Tecnico${layout.length>1?` - ${layout.length} paredes`:""}</text>${out}</svg>`;
   }catch(e){return null;}
 }
 
@@ -267,7 +243,7 @@ Si el usuario dice cuanto tarda el taller (horas o dias por etapa, o cuantas per
 
 REGLA 14 - MODULOS EN LUGAR DE DESPIECE (manda sobre la Regla 9):
 En la etapa cotizacion NO armes el despiece de los muebles: describi cada modulo en datos.modulos y el sistema calcula piezas, bisagras y correderas con las reglas del taller.
-Cada modulo: {"nombre","familia":"bajo|alacena|columna|placard|cajonera|abierto","ancho_mm","alto_mm","prof_mm" (casco, SIN la puerta),"puertas","cajones","estantes","frentes":"superpuestos|embutidos","zocalo_mm","patas","cantidad","material" (nombre exacto de MATERIALES),"terminaciones" (0, 1 o 2: laterales que quedan a la vista y llevan lateral de terminacion). Ojo: "terminaciones" vale para CADA unidad de "cantidad"; si solo los extremos del mueble llevan lateral, separa los modulos (extremo izquierdo con 1, centrales con 0, extremo derecho con 1),"regrueso" (true/false: tapa y laterales a la vista en 36 mm, o sea la pieza duplicada en 18 mm; true si el plano o el texto dice regrueso o 36 mm)}.
+Cada modulo: {"nombre","familia":"bajo|alacena|columna|placard|cajonera|abierto","ancho_mm","alto_mm","prof_mm" (casco, SIN la puerta),"puertas","cajones","estantes","frentes":"superpuestos|embutidos","zocalo_mm","patas","cantidad","material" (nombre exacto de MATERIALES),"terminaciones" (0, 1 o 2: laterales que quedan a la vista y llevan lateral de terminacion). Ojo: "terminaciones" vale para CADA unidad de "cantidad"; si solo los extremos del mueble llevan lateral, separa los modulos (extremo izquierdo con 1, centrales con 0, extremo derecho con 1),"pared" ("Pared 1", "Pared 2"... si el trabajo ocupa varias paredes, en el orden que las describe el usuario),"regrueso" (true/false: tapa y laterales a la vista en 36 mm, o sea la pieza duplicada en 18 mm; true si el plano o el texto dice regrueso o 36 mm)}.
 En datos agrega "terminacion": "melamina|laqueado sintetico|laqueado al agua|lustrado|sin definir" (lo que dijo el usuario o el plano; si no lo dijo, "sin definir" y preguntalo) y, si sabes los m2 a terminar, "laqueado_m2".
 Las medidas salen del plano, del bosquejo o de lo que dijo el usuario; un mueble corrido se divide en cuerpos de hasta 2 m, cada uno con varias puertas (ej. mueble de 4 m = 2 cuerpos de 2 m).
 "frentes": si el usuario no lo dijo, pone "superpuestos" (puerta de 2 cm por delante del casco) y en respuesta_texto pregunta si van superpuestos o embutidos. Zocalo y patas: solo si el usuario los indico; si no, pregunta. Sugeri laterales de terminacion donde el plano muestre un lateral a la vista, y ofrece el regrueso (tapa y laterales a la vista en 36 mm) como opcional.
@@ -576,15 +552,23 @@ Deno.serve(async(req)=>{
     }
     // Diseño estructurado (modulos con puertas, cajones, estantes): lo usan el chat y "Nuevo trabajo".
       const N=v=>Math.max(0,Math.round(Number(v)||0));
-      const normMod=m=>({nombre:String(m.nombre||"Módulo").slice(0,60),familia:String(m.familia||"bajo"),ancho_mm:N(m.ancho_mm),alto_mm:N(m.alto_mm),prof_mm:N(m.prof_mm),puertas:N(m.puertas),cajones:N(m.cajones),estantes:N(m.estantes),frentes:m.frentes==="embutidos"?"embutidos":"superpuestos",zocalo_mm:N(m.zocalo_mm),patas:N(m.patas),cantidad:Math.max(1,N(m.cantidad)||1),material:String(m.material||BLANCA?.nombre||"Melamina blanco mate 18mm"),terminaciones:Math.min(2,N(m.terminaciones)),regrueso:!!m.regrueso});
+      const normMod=m=>({nombre:String(m.nombre||"Módulo").slice(0,60),familia:String(m.familia||"bajo"),ancho_mm:N(m.ancho_mm),alto_mm:N(m.alto_mm),prof_mm:N(m.prof_mm),puertas:N(m.puertas),cajones:N(m.cajones),estantes:N(m.estantes),frentes:m.frentes==="embutidos"?"embutidos":"superpuestos",zocalo_mm:N(m.zocalo_mm),patas:N(m.patas),cantidad:Math.max(1,N(m.cantidad)||1),material:String(m.material||BLANCA?.nombre||"Melamina blanco mate 18mm"),terminaciones:Math.min(2,N(m.terminaciones)),regrueso:!!m.regrueso,pared:String(m.pared||"").slice(0,40)});
       const detalle=m=>[m.familia,m.puertas?`${m.puertas} puerta${m.puertas>1?"s":""}`:"",m.cajones?`${m.cajones} cajón${m.cajones>1?"es":""}`:"",m.estantes?`${m.estantes} estante${m.estantes>1?"s":""}`:""].filter(Boolean).join(", ");
-      const promptBase=(mods,tipo,estilo)=>`Custom built-in ${tipo||"furniture"} in ${mods[0]?.material||"white melamine"}, ${mods.map(m=>`${m.cantidad>1?m.cantidad+" x ":""}${m.nombre} ${m.ancho_mm}x${m.alto_mm}x${m.prof_mm}mm (${detalle(m)})`).join("; ")}.${estilo?` Style: ${estilo}.`:""}`;
+      // v79: prompt en ingles (Pollinations/Gemini no entienden "cocina" ni "melamina blanco"), con el ambiente, el color y la distribucion por pared.
+      const EN_TIPO={cocina:"kitchen",placard:"bedroom with a built-in wardrobe",vestidor:"walk-in closet",vanitory:"bathroom with a vanity",biblioteca:"living room with a built-in bookcase","mueble tv":"living room with a TV unit",escritorio:"home office with a built-in desk"};
+      const EN_FAM={bajo:"base cabinet",alacena:"wall cabinet",columna:"floor-to-ceiling tall cabinet",placard:"wardrobe",cajonera:"drawer unit",abierto:"open shelving unit"};
+      const color=mat=>{const s=String(mat||"").toLowerCase();return /blanc/.test(s)?"matte white":/negr/.test(s)?"matte black":/gris|grafito/.test(s)?"grey":/nogal/.test(s)?"walnut wood":/roble|rovere|paraiso|cedro|madera/.test(s)?"natural oak wood":"white";};
+      const promptBase=(mods,tipo,estilo)=>{const room=EN_TIPO[String(tipo||"").toLowerCase()]||tipo||"room";const cols=[...new Set(mods.map(m=>color(m.material)))];
+        const enMod=m=>`${m.cantidad>1?m.cantidad+" x ":""}${EN_FAM[m.familia]||"cabinet"}${/heladera/i.test(m.nombre)?" above the refrigerator":/horno|micro/i.test(m.nombre)?" with oven/microwave niche":""} ${m.ancho_mm} mm wide x ${m.alto_mm} mm tall${m.puertas?`, ${m.puertas} door${m.puertas>1?"s":""}`:""}${m.cajones?`, ${m.cajones} drawers`:""}`;
+        const ps=[...new Set(mods.map(m=>m.pared||""))];
+        const dist=ps.length>1?ps.map((p,i)=>`Wall ${i+1}${p?` (${p})`:""}, left to right: ${mods.filter(m=>(m.pared||"")===p).map(enMod).join("; ")}`).join(". "):mods.map(enMod).join("; ");
+        return `A ${room}. All custom cabinets in ${cols.join(" and ")} finish, flat fronts. ${dist}.${estilo?` Style: ${estilo}.`:""}`;};
       const guardarDiseno=async(modsIn,extra)=>{
         const mods=(modsIn??[]).map(normMod).filter(m=>m.ancho_mm&&m.alto_mm);
         const{data:ses0}=await sb.from("cotizacion_sesiones").select("contexto_extra,tipo_trabajo").eq("id",sid).single();
         const ctx={...(ses0?.contexto_extra??{}),...extra};
         const tipo=extra.tipo_trabajo??ses0?.tipo_trabajo??"";
-        const planos=mods.flatMap(m=>Array.from({length:m.cantidad},()=>({nombre:m.nombre,ancho_mm:m.ancho_mm,alto_mm:m.alto_mm,material:m.material,fila:/alacena/i.test(m.familia)?"alto":"bajo",detalles:detalle(m)})));
+        const planos=mods.flatMap(m=>Array.from({length:m.cantidad},()=>({nombre:m.nombre,ancho_mm:m.ancho_mm,alto_mm:m.alto_mm,material:m.material,fila:/alacena/i.test(m.familia)?"alto":"bajo",familia:m.familia,pared:m.pared,detalles:detalle(m)})));
         const sumF=f=>planos.filter(m=>m.fila===f).reduce((a,m)=>a+m.ancho_mm,0),maxF=f=>Math.max(0,...planos.filter(m=>m.fila===f).map(m=>m.alto_mm)),dos=maxF("alto")>0&&maxF("bajo")>0;
         const du={ancho_mm:dos?Math.max(sumF("alto"),sumF("bajo")):planos.reduce((a,m)=>a+m.ancho_mm,0),alto_mm:dos?maxF("alto")+600+maxF("bajo"):Math.max(0,...planos.map(m=>m.alto_mm)),prof_mm:Math.max(0,...mods.map(m=>m.prof_mm)),modulos:planos};
         const svg=mods.length?await generarSVG(du):null;
@@ -630,8 +614,8 @@ Deno.serve(async(req)=>{
       }catch{return"";}};
       const leerPlano=async(imgs,msj)=>{
         const sys=`Sos el lector de planos de Zebrano, carpinteria a medida (Buenos Aires). Del plano, foto, bosquejo o texto, devolve SOLO este JSON:
-{"tipo_trabajo":"cocina|placard|vestidor|vanitory|biblioteca|mueble tv|escritorio|otro","ambiente":"","datos_cliente":{"nombre":"","telefono":"","email":""},"modulos":[{"nombre","familia":"bajo|alacena|columna|placard|cajonera|abierto","ancho_mm","alto_mm","prof_mm" (casco sin puerta),"puertas","cajones","estantes","frentes":"superpuestos|embutidos","zocalo_mm","patas","cantidad","material","terminaciones" (0-2 laterales a la vista, por cada unidad de cantidad: si solo los extremos llevan lateral, separa extremos y centrales en modulos distintos),"regrueso" (bool)}],"mano_obra":[{"etapa":"corte|canteado|armado|terminacion|instalacion","horas_estimadas","operarios"}],"terminacion":"melamina|laqueado sintetico|laqueado al agua|lustrado|sin definir","estilo":"terminaciones y estilo visual en ingles para el render","preguntas":["dudas concretas que el usuario tiene que confirmar"]}
-Reglas: las cotas escritas mandan; un mueble corrido se divide en cuerpos de hasta 2 m con varias puertas; "estantes" son los estantes de largo completo del cuerpo (si el cuerpo tiene 4 vanos con 2 estantes cada uno, son 2, no 8); si falta una medida usa estandar (bajo 720x550, alacena 700x350, placard 2400x580) y agregala en "preguntas". Frentes superpuestos salvo que se indique. Patas o zocalo solo si se indican (si no, pregunta). Material: nombre exacto de esta lista: ${PLACAS.map(p=>p.nombre).join(", ")}.
+{"tipo_trabajo":"cocina|placard|vestidor|vanitory|biblioteca|mueble tv|escritorio|otro","ambiente":"","datos_cliente":{"nombre":"","telefono":"","email":""},"modulos":[{"nombre","familia":"bajo|alacena|columna|placard|cajonera|abierto","ancho_mm","alto_mm","prof_mm" (casco sin puerta),"puertas","cajones","estantes","frentes":"superpuestos|embutidos","zocalo_mm","patas","cantidad","material","terminaciones" (0-2 laterales a la vista, por cada unidad de cantidad: si solo los extremos llevan lateral, separa extremos y centrales en modulos distintos),"regrueso" (bool),"pared" (en que pared va: "Pared 1", "Pared 2"... o el nombre que use el usuario)}],"mano_obra":[{"etapa":"corte|canteado|armado|terminacion|instalacion","horas_estimadas","operarios"}],"terminacion":"melamina|laqueado sintetico|laqueado al agua|lustrado|sin definir","estilo":"en ingles para el render: color y terminacion que dijo el usuario (ej. all cabinets matte white) y estilo","preguntas":["dudas concretas que el usuario tiene que confirmar"]}
+Reglas: PAREDES: si el trabajo ocupa varias paredes (cocina en L o U, varias fotos, "en la pared opuesta", "a la izquierda de la puerta"), cada modulo lleva su "pared" en el orden en que el usuario las describe, y dentro de cada pared los modulos van de izquierda a derecha. Un modulo de piso a techo con cajones abajo, puertas y hueco de microondas u horno es UNA columna (familia columna): describilo en el nombre (ej. "Torre 3 cajones + hueco microondas"). El lateral de cierre de una heladera va como terminaciones del modulo sobre heladera. Las cotas escritas mandan; un mueble corrido se divide en cuerpos de hasta 2 m con varias puertas; "estantes" son los estantes de largo completo del cuerpo (si el cuerpo tiene 4 vanos con 2 estantes cada uno, son 2, no 8); si falta una medida usa estandar (bajo 720x550, alacena 700x350, placard 2400x580) y agregala en "preguntas". Frentes superpuestos salvo que se indique. Patas o zocalo solo si se indican (si no, pregunta). Material: nombre exacto de esta lista: ${PLACAS.map(p=>p.nombre).join(", ")}.
 Mano de obra (horas de reloj, jornada 7 h): referencia de Martin (11/11/2026), mueble TV bajo de 4 ml con 8 puertas: corte medio dia (3,5 h) con 1 persona (de la placa en crudo a todas las piezas cortadas), armado 1 dia y medio (10,5 h) con 2 personas (incluye el canteado); sin laqueado queda listo en 2 dias. Usa estos valores tal cual para muebles de ese tamaño y escala para otros. Laqueado o lustrado: etapa terminacion de 3 dias (21 h) con 1 persona (el pintor), fija, no depende de la superficie; con laqueado el mueble sale en 5 dias. referencia del taller: cocina de 4 ml de bajo + 2 ml de alacena = corte 3,5 h con 2 personas y armado 14 h con 2 personas; escalar por metros y complejidad. Si el usuario dio horas, usarlas exactas. Si lleva laqueado o lustrado, suma la etapa terminacion.
 LECTURA DE PLANOS (v67):
 - Los planos de arquitectura suelen venir GIRADOS 90 grados (textos que se leen de abajo hacia arriba). Orientate por el rotulo y por las vistas: PLANTA = largo x profundidad; VISTA FRENTE o ALZADO = largo x alto; CORTE o VISTA LATERAL = profundidad x alto. La cota mas larga de un mueble bajo es el LARGO, nunca el alto.
@@ -705,7 +689,7 @@ LECTURA DE PLANOS (v67):
         const{data:d2}=await sb.from("cotizacion_diseno").select("render_prompt_actual,render_fotorrealista_url").eq("sesion_id",sid).maybeSingle();
         if(!d2?.render_prompt_actual)return json({ok:false,error:"Primero guardá el diseño."},400);
         const prompt=d2.render_prompt_actual+(body.cambio?` Change requested: ${String(body.cambio).slice(0,400)}.`:"");
-        const prev=body.cambio&&!base3d&&d2.render_fotorrealista_url?await renderPrevio(d2.render_fotorrealista_url):null;const{url:ru,error:re,modelo:rm}=prev?await renderFoto(sb,String(body.cambio).slice(0,400),prev,"foto"):await renderFoto(sb,prompt,base3d);await reg({sesion_id:sid,modelo:rm??"render-error",renders:ru?1:0});
+        const prev=body.cambio&&!base3d&&d2.render_fotorrealista_url?await renderPrevio(d2.render_fotorrealista_url):null;const{url:ru,error:re,modelo:rm}=prev?await renderFoto(sb,String(body.cambio).slice(0,400),prev,"foto",prompt):await renderFoto(sb,prompt,base3d);await reg({sesion_id:sid,modelo:rm??"render-error",renders:ru?1:0});
         await sb.from("cotizacion_diseno").update({svg_aprobado:true,svg_aprobado_at:new Date().toISOString(),...(ru?{render_fotorrealista_url:ru,render_generado_at:new Date().toISOString()}:{})}).eq("sesion_id",sid);
         if(ru){const{data:rx}=await sb.from("cotizacion_resumen").select("id").eq("sesion_id",sid).maybeSingle();if(rx)await sb.from("cotizacion_resumen").update({render_url:ru}).eq("sesion_id",sid);else await sb.from("cotizacion_resumen").insert({sesion_id:sid,render_url:ru,costo_materiales:0,costo_herrajes:0,costo_mano_obra:0,costo_laqueado:0,costo_total_interno:0,margen_pct:0,precio_sugerido:0});}
         return json({ok:!!ru,sesion_id:sid,render_url:ru,error:ru?null:`No se pudo generar el render (${re}). Podés cotizar igual.`});

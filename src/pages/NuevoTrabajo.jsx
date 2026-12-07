@@ -6,6 +6,7 @@ import { Layout, Topbar, PageContent } from '../components/Layout'
 import { Card, Btn, SectionTitle } from '../components/ui'
 import { imagenAJpeg, pdfAJpegs, girar, ResumenOrden } from './Cotizador'
 const Vista3D = lazy(() => import('../components/Vista3D'))
+const SuperposicionFoto = lazy(() => import('../components/SuperposicionFoto'))
 
 // Nuevo trabajo (ERP v2): plano / foto / bosquejo / medidas -> diseño editable -> render -> cotización -> OT en cola.
 // Cada paso es una acción de zebrano-cotizador v65.
@@ -216,6 +217,10 @@ export default function NuevoTrabajo() {
             <Btn icon="request_quote" disabled={!!ocupado || terminacion === 'sin definir'} title={terminacion === 'sin definir' ? 'Elegí la terminación en el paso anterior' : undefined} onClick={() => cotizar(false)}>Cotizar</Btn>
           </div>
           <p style={{ color: 'var(--z-text-2)', fontSize: 13, marginTop: 8 }}>Para cambiar medidas o módulos volvé al paso 2: el render es solo la imagen.</p>
+        </Card>}
+        {paso === 2 && <Card style={{ marginTop: 14 }}><SectionTitle>Sobre tu foto, con las medidas exactas</SectionTitle>
+          <p style={{ fontSize: 13, color: 'var(--z-text-2)', margin: '0 0 10px' }}>No es IA: los módulos del diseño dibujados en perspectiva sobre la foto de cada pared.</p>
+          <Suspense fallback={null}><SuperposicionFoto sid={sid} modulos={modulos} /></Suspense>
         </Card>}
 
         {paso === 3 && resumen && <>

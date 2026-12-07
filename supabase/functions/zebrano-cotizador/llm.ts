@@ -61,7 +61,7 @@ export async function callLLM(msgs, system, opts = {}) {
   // Gemini 2.5 descuenta el razonamiento interno del tope de tokens: con despieces largos se cortaba
   const gem = (model) => openaiCompat("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", GK,
     model, msgs, system, { max_tokens: 32768, reasoning_effort: "low", response_format: { type: "json_object" } });
-  // v81 (07/12/2026): Gemini da 503 "high demand" seguido y era el unico gratis. Un reintento a los 4 s y despues flash-lite (cupo propio).
+  // v81 (07/12/2026): Gemini da 503 "high demand" seguido y era el unico gratis. Un reintento a los 4 s y despues gemini-3.5-flash-lite (cupo propio; 2.5-lite ya no se ofrece a cuentas nuevas).
   if (GK) intentos.push(["gemini", async () => {
     const m = Deno.env.get("COTIZADOR_GEMINI_MODEL") || "gemini-2.5-flash";
     try { return await gem(m); } catch (e) {
@@ -69,7 +69,7 @@ export async function callLLM(msgs, system, opts = {}) {
       await new Promise((r) => setTimeout(r, 4000));
       return await gem(m);
     }
-  }], ["gemini-lite", () => gem("gemini-2.5-flash-lite")]);
+  }], ["gemini-lite", () => gem("gemini-3.5-flash-lite")]);
   if (AK) intentos.push(["claude", () => claude(msgs, system)]);
   if (OK) intentos.push(["openai", () => openaiCompat("https://api.openai.com/v1/chat/completions", OK,
     opts.modeloOpenai || Deno.env.get("COTIZADOR_OPENAI_MODEL") || "gpt-4.1", msgs, system,

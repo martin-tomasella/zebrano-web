@@ -96,3 +96,10 @@ export function tamImagen(b) {
   }
   return null;
 }
+
+// v87: silueta de cada módulo en la foto (para recortar el render de IA y dejar el fondo idéntico a la foto).
+export function contornos(pts, mods) {
+  const { cajas, W, H } = layoutPared(mods);
+  const P = homografia(pts), q = (x, y) => P(x / W, y / H).map((v) => v.toFixed(1)).join(",");
+  return cajas.map((c) => [q(c.x, c.y), q(c.x + c.w, c.y), q(c.x + c.w, c.y + c.h), q(c.x, c.y + c.h)].join(" "));
+}

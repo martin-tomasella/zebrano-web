@@ -5,7 +5,7 @@
 // Proveedores en orden (FOTORREAL_ORDEN): cloudflare FLUX.2 klein (gratis, 10.000 neurons/día; v86.2: SD 1.5 img2img ya no se habilita a cuentas nuevas), gemini (sin cupo gratis de imagen:
 // funciona solo con facturación activa), kontext (Pollinations, pago por imagen).
 import { initWasm, Resvg } from "npm:@resvg/resvg-wasm@2.6.2";
-import { svgSobreFoto, tamImagen } from "./dibujo.ts";
+import { svgSobreFoto, tamImagen, contornos } from "./dibujo.ts";
 
 const CF_ID = Deno.env.get("CLOUDFLARE_ACCOUNT_ID") ?? "", CF_TK = Deno.env.get("CLOUDFLARE_API_TOKEN") ?? "";
 const GK = Deno.env.get("GEMINI_API_KEY") ?? "", PK = Deno.env.get("POLLINATIONS_API_KEY") ?? "";
@@ -74,7 +74,16 @@ export async function fotorrealista({ sb, url, pts, mods, estilo, subir }) {
   const base = await subir(sb, png, "image/png"), png64 = b64(png), errores = [];
   const prov = { cloudflare: () => cloudflare(chico, t[0], t[1], estilo), gemini: () => gemini(png64, estilo), kontext: () => kontext(base, estilo) };
   for (const n of (Deno.env.get("FOTORREAL_ORDEN") || "cloudflare,gemini,kontext").split(",").map((x) => x.trim()).filter((x) => prov[x])) {
-    try { const out = await prov[n](); return { base, render: await subir(sb, out.bytes, out.ct), modelo: n, avisos: errores.join(" | ") || null }; }
+    try {
+      const out = await prov[n](), ia = await subir(sb, out.bytes, out.ct);
+      // v87: la composición final se hace acá (foto original + render recortado a la silueta del mueble), así la app y el PDF muestran una sola imagen.
+      const clip = contornos(pts, mods).map((p) => `<polygon points="${p}"/>`).join("");
+      const comp = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${t[0]}" height="${t[1]}" viewBox="0 0 ${t[0]} ${t[1]}"><defs><clipPath id="m">${clip}</clipPath></defs><image href="data:${ct};base64,${b64(b)}" width="${t[0]}" height="${t[1]}" preserveAspectRatio="none"/><image href="data:${out.ct};base64,${b64(out.bytes)}" width="${t[0]}" height="${t[1]}" preserveAspectRatio="none" clip-path="url(#m)"/></svg>`;
+      let render = ia;
+      try { render = await subir(sb, new Resvg(comp, { fitTo: { mode: "width", value: Math.min(t[0], 1280) } }).render().asPng(), "image/png"); }
+      catch (e) { errores.push(`composición: ${e.message}`); }
+      return { base, render, ia, modelo: n, avisos: errores.join(" | ") || null };
+    }
     catch (e) { errores.push(`${n}: ${e.message}`); }
   }
   return { base, render: null, modelo: null, avisos: errores.join(" | ") };

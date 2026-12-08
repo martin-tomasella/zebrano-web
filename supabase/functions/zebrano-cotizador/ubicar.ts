@@ -24,7 +24,7 @@ export async function ubicar(url, mods) {
   for (const m of (Deno.env.get("UBICAR_GEMINI_MODELS") || "gemini-3.5-flash,gemini-2.5-flash,gemini-3.5-flash-lite").split(",").map((x) => x.trim()).filter(Boolean)) {
     for (let i = 0; i < 2; i++) {
       const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${GK}`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(45000),
+        method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(90000),
         body: JSON.stringify({ contents: [{ parts: [{ inline_data: { mime_type: mime, data: img } }, { text: pedido(mods) }] }],
           generationConfig: { responseMimeType: "application/json", temperature: 0 } }),
       }).catch((e) => ({ ok: false, status: e.name === "TimeoutError" ? 504 : 0, json: async () => ({}) }));
@@ -33,7 +33,7 @@ export async function ubicar(url, mods) {
         try {
           const tx = d.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
           const j = JSON.parse(tx.slice(tx.indexOf("{"), tx.lastIndexOf("}") + 1)), b = j.box_2d;
-          if (Array.isArray(b) && b.length === 4 && b.every(Number.isFinite) && b[2] > b[0] && b[3] > b[1]) return { puntos: esquinas(b.map((v) => Math.max(0, Math.min(1000, v))), t[0], t[1], mods), modelo: m };
+          if (Array.isArray(b) && b.length === 4 && b.every(Number.isFinite) && b[2] > b[0] && b[3] > b[1] && !(b[2] - b[0] > 900 && b[3] - b[1] > 750)) // caja = toda la foto: no ubicó nada return { puntos: esquinas(b.map((v) => Math.max(0, Math.min(1000, v))), t[0], t[1], mods), modelo: m };
           errs.push(`${m}: caja inválida`); break;
         } catch { errs.push(`${m}: sin JSON`); break; }
       }

@@ -12,8 +12,7 @@ function pedido(mods) {
   const lista = cajas.map((c) => `- ${c.m.nombre}: ${c.w} mm wide x ${c.h} mm tall, from ${c.y} mm to ${c.y + c.h} mm above the floor, ${c.x} mm from the left end. Location: ${c.m.ubicacion || "-"}`).join("\n");
   return `This photo shows one wall of a room where new custom cabinets will be installed. The cabinets for this wall, as one straight run:
 ${lista}
-The whole run is ${W} mm wide and goes from the floor up to ${H} mm.
-Find on this photo the exact rectangle of wall that the whole run will occupy, at real scale. Use visible references for scale: a standard door is about 2050 mm tall and 800 mm wide, a kitchen counter top is about 900 mm above the floor, floor-to-ceiling is about 2500-2700 mm. The bottom edge of the box is the floor line at that wall (even if hidden behind counters or appliances). Respect the location description (left/right of doors, corners, windows). Answer only JSON: {"box_2d":[ymin,xmin,ymax,xmax]} with values normalized 0-1000.`;
+Find on this photo where these cabinets themselves will be, at real scale: the bounding box of the cabinets only (not the empty wall or floor below wall cabinets). Use visible references for scale: a standard door is about 2050 mm tall and 800 mm wide, a kitchen counter top is about 900 mm above the floor, floor-to-ceiling is about 2500-2700 mm. Respect the location description (left/right of doors, corners, windows). Answer only JSON: {"box_2d":[ymin,xmin,ymax,xmax]} with values normalized 0-1000.`;
 }
 
 export async function ubicar(url, mods) {
@@ -34,7 +33,7 @@ export async function ubicar(url, mods) {
         try {
           const tx = d.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
           const j = JSON.parse(tx.slice(tx.indexOf("{"), tx.lastIndexOf("}") + 1)), b = j.box_2d;
-          if (Array.isArray(b) && b.length === 4 && b.every(Number.isFinite) && b[2] > b[0] && b[3] > b[1]) return { puntos: esquinas(b.map((v) => Math.max(0, Math.min(1000, v))), t[0], t[1]), modelo: m };
+          if (Array.isArray(b) && b.length === 4 && b.every(Number.isFinite) && b[2] > b[0] && b[3] > b[1]) return { puntos: esquinas(b.map((v) => Math.max(0, Math.min(1000, v))), t[0], t[1], mods), modelo: m };
           errs.push(`${m}: caja inválida`); break;
         } catch { errs.push(`${m}: sin JSON`); break; }
       }
@@ -46,8 +45,11 @@ export async function ubicar(url, mods) {
   throw new Error(errs.join(" / "));
 }
 
-// Caja normalizada -> 4 esquinas en píxeles [abajo-izq, abajo-der, arriba-der, arriba-izq].
-const esquinas = ([y0, x0, y1, x1], iw, ih) => {
-  const X0 = x0 * iw / 1000, X1 = x1 * iw / 1000, Y0 = y0 * ih / 1000, Y1 = y1 * ih / 1000;
-  return [[X0, Y1], [X1, Y1], [X1, Y0], [X0, Y0]];
+// Caja normalizada de los muebles -> 4 esquinas del dibujo completo (0..W, piso..H) en píxeles [abajo-izq, abajo-der, arriba-der, arriba-izq].
+// v88.3: la caja es solo de los muebles; si son alacenas colgadas, el piso se extrapola con la misma escala.
+const esquinas = ([y0, x0, y1, x1], iw, ih, mods) => {
+  const { cajas, H } = layoutPared(mods), lo = Math.min(...cajas.map((c) => c.y)), hi = Math.max(...cajas.map((c) => c.y + c.h));
+  const X0 = x0 * iw / 1000, X1 = x1 * iw / 1000, Y0 = y0 * ih / 1000, Y1 = y1 * ih / 1000, sy = (Y1 - Y0) / Math.max(1, hi - lo);
+  const piso = Y1 + lo * sy, techo = Y0 - (H - hi) * sy;
+  return [[X0, piso], [X1, piso], [X1, techo], [X0, techo]];
 };

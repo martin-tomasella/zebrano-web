@@ -24,10 +24,10 @@ export async function ubicar(url, mods) {
   for (const m of (Deno.env.get("UBICAR_GEMINI_MODELS") || "gemini-3.5-flash,gemini-2.5-flash,gemini-3.5-flash-lite").split(",").map((x) => x.trim()).filter(Boolean)) {
     for (let i = 0; i < 2; i++) {
       const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${GK}`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(60000),
+        method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(45000),
         body: JSON.stringify({ contents: [{ parts: [{ inline_data: { mime_type: mime, data: img } }, { text: pedido(mods) }] }],
           generationConfig: { responseMimeType: "application/json", temperature: 0 } }),
-      });
+      }).catch((e) => ({ ok: false, status: e.name === "TimeoutError" ? 504 : 0, json: async () => ({}) }));
       const d = await res.json().catch(() => ({}));
       if (res.ok) {
         try {
@@ -38,7 +38,7 @@ export async function ubicar(url, mods) {
         } catch { errs.push(`${m}: sin JSON`); break; }
       }
       errs.push(`${m}: HTTP ${res.status}`);
-      if (![429, 500, 503].includes(res.status)) break;
+      if (![429, 500, 503, 504].includes(res.status)) break;
       if (i === 0) await new Promise((z) => setTimeout(z, 3000));
     }
   }

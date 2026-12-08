@@ -6,7 +6,7 @@ import { KpiCard, Badge, Spinner, EmptyState } from '../components/ui'
 
 const $ = n => n == null ? '—' : (n < 0 ? '−$' : '$') + Math.abs(Math.round(n)).toLocaleString('es-AR')
 const fecha = d => d ? new Date(String(d).slice(0, 10) + 'T12:00').toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }) : '—'
-const CATEGORIAS = [['servicio', 'Servicio'], ['seguro', 'Seguro'], ['insumo', 'Insumo / consumible'], ['herramienta', 'Herramienta'], ['impuesto', 'Impuesto'], ['eventual', 'Eventual'], ['otro', 'Otro']]
+const CATEGORIAS = [['servicio', 'Servicio'], ['seguro', 'Seguro'], ['insumo', 'Insumo / consumible'], ['herramienta', 'Herramienta'], ['impuesto', 'Impuesto'], ['comision', 'Comisión'], ['nomina', 'Sueldos del mes'], ['eventual', 'Eventual'], ['otro', 'Otro'], ['facturacion', 'Cobro a cliente (ingreso)']]
 const ORIGEN = { factura: 'Factura de compra', manual: 'Cargado a mano', caja_chica: 'Caja chica' }
 
 export default function Finanzas() {
@@ -37,7 +37,7 @@ export default function Finanzas() {
   }
   const crearGasto = async e => {
     e.preventDefault()
-    const { error } = await supabase.from('finanzas_movimientos').insert({ tipo: 'egreso', fecha: form.fecha, monto: Number(form.monto), categoria: form.categoria, descripcion: form.descripcion, recurrente: false, estado: form.pagado ? 'aprobado' : 'pendiente' })
+    const { error } = await supabase.from('finanzas_movimientos').insert({ tipo: form.categoria === 'facturacion' ? 'ingreso' : 'egreso', fecha: form.fecha, monto: Number(form.monto), categoria: form.categoria, descripcion: form.descripcion, recurrente: false, estado: form.pagado ? 'aprobado' : 'pendiente' })
     if (error) { setMsg(error.message); return }
     setForm(null); setMsg('Gasto registrado'); cargar()
   }

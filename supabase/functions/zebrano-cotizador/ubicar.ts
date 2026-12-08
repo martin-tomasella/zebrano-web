@@ -32,8 +32,8 @@ export async function ubicar(url, mods) {
       const d = await res.json().catch(() => ({}));
       if (res.ok) {
         try {
-          const t = d.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
-          const j = JSON.parse(t.slice(t.indexOf("{"), t.lastIndexOf("}") + 1)), b = j.box_2d;
+          const tx = d.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+          const j = JSON.parse(tx.slice(tx.indexOf("{"), tx.lastIndexOf("}") + 1)), b = j.box_2d;
           if (Array.isArray(b) && b.length === 4 && b.every(Number.isFinite) && b[2] > b[0] && b[3] > b[1]) return { puntos: esquinas(b.map((v) => Math.max(0, Math.min(1000, v))), t[0], t[1]), modelo: m };
           errs.push(`${m}: caja inválida`); break;
         } catch { errs.push(`${m}: sin JSON`); break; }

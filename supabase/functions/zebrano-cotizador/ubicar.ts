@@ -38,7 +38,7 @@ export async function ubicar(url, mods) {
         } catch { errs.push(`${m}: sin JSON`); break; }
       }
       errs.push(`${m}: HTTP ${res.status}`);
-      if (![429, 500, 503, 504].includes(res.status)) break;
+      if (![429, 500, 503].includes(res.status)) break; // timeout (504): siguiente modelo
       if (i === 0) await new Promise((z) => setTimeout(z, 3000));
     }
   }

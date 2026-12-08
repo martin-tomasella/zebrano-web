@@ -27,7 +27,7 @@ async function cloudflare(chico, w, h, estilo, extra = [], prompt = null, modelo
     fd.append("prompt", prompt ?? `Using image 0: ${PROMPT(estilo)}`);
     fd.append("input_image_0", new Blob([chico], { type: "image/png" }), "base.png");
     extra.forEach((x, i) => fd.append(`input_image_${i + 1}`, new Blob([x], { type: "image/png" }), `ref${i + 1}.png`));
-    fd.append("width", String(W)); fd.append("height", String(H)); fd.append("seed", "7");
+    fd.append("width", String(W)); fd.append("height", String(H)); fd.append("seed", String(prompt ? Math.floor(Math.random() * 1e6) : 7)); // v90.4: sin marcar, cada "Rehacer" da otra versión
     const r = await fetch(`https://api.cloudflare.com/client/v4/accounts/${CF_ID}/ai/run/${m}`, { method: "POST", headers: { Authorization: `Bearer ${CF_TK}` }, body: fd, signal: AbortSignal.timeout(120000) });
     const ct = r.headers.get("content-type") || "";
     if (r.ok && ct.startsWith("image/")) return { bytes: new Uint8Array(await r.arrayBuffer()), ct };

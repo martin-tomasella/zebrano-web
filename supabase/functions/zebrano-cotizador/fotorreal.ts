@@ -14,6 +14,8 @@ const PROMPT = (estilo) => `Photorealistic interior photo. The flat drawn cabine
 
 const b64 = (b) => { let s = ""; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768)); return btoa(s); };
 const deB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+// v87.1: el formato real sale de los bytes (FLUX devuelve JPEG en base64; con la etiqueta PNG resvg no lo dibuja).
+const tipo = (b) => (b[0] === 0xff && b[1] === 0xd8 ? "image/jpeg" : b[0] === 0x89 ? "image/png" : b[8] === 0x57 && b[9] === 0x45 ? "image/webp" : "image/png");
 
 // FLUX.2 klein (Cloudflare): edición con imagen de referencia por multipart; la referencia tiene que ser menor a 512x512.
 async function cloudflare(chico, w, h, estilo) {
@@ -75,7 +77,8 @@ export async function fotorrealista({ sb, url, pts, mods, estilo, subir }) {
   const prov = { cloudflare: () => cloudflare(chico, t[0], t[1], estilo), gemini: () => gemini(png64, estilo), kontext: () => kontext(base, estilo) };
   for (const n of (Deno.env.get("FOTORREAL_ORDEN") || "cloudflare,gemini,kontext").split(",").map((x) => x.trim()).filter((x) => prov[x])) {
     try {
-      const out = await prov[n](), ia = await subir(sb, out.bytes, out.ct);
+      const out = await prov[n](); out.ct = tipo(out.bytes);
+      const ia = await subir(sb, out.bytes, out.ct);
       // v87: la composición final se hace acá (foto original + render recortado a la silueta del mueble), así la app y el PDF muestran una sola imagen.
       const clip = contornos(pts, mods).map((p) => `<polygon points="${p}"/>`).join("");
       const comp = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${t[0]}" height="${t[1]}" viewBox="0 0 ${t[0]} ${t[1]}"><defs><clipPath id="m">${clip}</clipPath></defs><image href="data:${ct};base64,${b64(b)}" width="${t[0]}" height="${t[1]}" preserveAspectRatio="none"/><image href="data:${out.ct};base64,${b64(out.bytes)}" width="${t[0]}" height="${t[1]}" preserveAspectRatio="none" clip-path="url(#m)"/></svg>`;

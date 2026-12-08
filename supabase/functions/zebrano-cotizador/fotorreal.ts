@@ -5,7 +5,7 @@
 // Proveedores en orden (FOTORREAL_ORDEN): cloudflare FLUX.2 klein (gratis, 10.000 neurons/día; v86.2: SD 1.5 img2img ya no se habilita a cuentas nuevas), gemini (sin cupo gratis de imagen:
 // funciona solo con facturación activa), kontext (Pollinations, pago por imagen).
 import { initWasm, Resvg } from "npm:@resvg/resvg-wasm@2.6.2";
-import { svgSobreFoto, tamImagen, contornos } from "./dibujo.ts";
+import { svgSobreFoto, tamImagen, contornos, layoutPared } from "./dibujo.ts";
 
 const CF_ID = Deno.env.get("CLOUDFLARE_ACCOUNT_ID") ?? "", CF_TK = Deno.env.get("CLOUDFLARE_API_TOKEN") ?? "";
 const GK = Deno.env.get("GEMINI_API_KEY") ?? "", PK = Deno.env.get("POLLINATIONS_API_KEY") ?? "";
@@ -18,14 +18,15 @@ const deB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const tipo = (b) => (b[0] === 0xff && b[1] === 0xd8 ? "image/jpeg" : b[0] === 0x89 ? "image/png" : b[8] === 0x57 && b[9] === 0x45 ? "image/webp" : "image/png");
 
 // FLUX.2 klein (Cloudflare): edición con imagen de referencia por multipart; la referencia tiene que ser menor a 512x512.
-async function cloudflare(chico, w, h, estilo) {
+async function cloudflare(chico, w, h, estilo, extra = [], prompt = null) {
   if (!CF_ID || !CF_TK) throw new Error("CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN no configurados");
   const k = 1280 / Math.max(w, h), W = Math.round(w * k / 16) * 16, H = Math.max(256, Math.round(h * k / 16) * 16);
   const errs = [];
   for (const m of (Deno.env.get("FOTORREAL_CF_MODELS") || "@cf/black-forest-labs/flux-2-klein-4b,@cf/black-forest-labs/flux-2-klein-9b").split(",").map((x) => x.trim()).filter(Boolean)) {
     const fd = new FormData();
-    fd.append("prompt", `Using image 0: ${PROMPT(estilo)}`);
+    fd.append("prompt", prompt ?? `Using image 0: ${PROMPT(estilo)}`);
     fd.append("input_image_0", new Blob([chico], { type: "image/png" }), "base.png");
+    extra.forEach((x, i) => fd.append(`input_image_${i + 1}`, new Blob([x], { type: "image/png" }), `ref${i + 1}.png`));
     fd.append("width", String(W)); fd.append("height", String(H)); fd.append("seed", "7");
     const r = await fetch(`https://api.cloudflare.com/client/v4/accounts/${CF_ID}/ai/run/${m}`, { method: "POST", headers: { Authorization: `Bearer ${CF_TK}` }, body: fd, signal: AbortSignal.timeout(120000) });
     const ct = r.headers.get("content-type") || "";
@@ -90,4 +91,29 @@ export async function fotorrealista({ sb, url, pts, mods, estilo, subir }) {
     catch (e) { errores.push(`${n}: ${e.message}`); }
   }
   return { base, render: null, modelo: null, avisos: errores.join(" | ") };
+}
+
+// v90 (08/12/2026): sin marcar nada en la foto. FLUX.2 klein recibe la foto del lugar (imagen 0) y el plano de frente exacto de
+// esa pared (imagen 1, del mismo layout que el plano técnico) y coloca los muebles. Sin composición: devuelve la foto editada.
+const BLANCO = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC";
+export function elevacion(mods) {
+  const { W, H } = layoutPared(mods), m = 120, iw = W + 2 * m, ih = H + 2 * m; // 1 px = 1 mm
+  const pts = [[m, ih - m], [iw - m, ih - m], [iw - m, m], [m, m]];
+  const svg = svgSobreFoto(BLANCO, iw, ih, pts, mods).replace("</svg>", `<line x1="0" y1="${ih - m}" x2="${iw}" y2="${ih - m}" stroke="#555" stroke-width="6"/></svg>`); // línea de piso
+  return { svg, iw, ih };
+}
+export async function fotorrealSinMarcar({ sb, url, mods, estilo, subir }) {
+  resvgListo ??= initWasm(fetch("https://cdn.jsdelivr.net/npm/@resvg/resvg-wasm@2.6.2/index_bg.wasm"));
+  await resvgListo;
+  const r = await fetch(url); if (!r.ok) throw new Error(`Foto: HTTP ${r.status}`);
+  const b = new Uint8Array(await r.arrayBuffer()), t = tamImagen(b); if (!t) throw new Error("Foto: formato no reconocido");
+  const ct = tipo(b), lado = (w, h) => (w >= h ? { mode: "width", value: 504 } : { mode: "height", value: 504 });
+  const foto = new Resvg(`<svg xmlns="http://www.w3.org/2000/svg" width="${t[0]}" height="${t[1]}"><image href="data:${ct};base64,${b64(b)}" width="${t[0]}" height="${t[1]}"/></svg>`, { fitTo: lado(t[0], t[1]) }).render().asPng();
+  const e = elevacion(mods), plano = new Resvg(e.svg, { fitTo: lado(e.iw, e.ih) }).render().asPng();
+  const lista = layoutPared(mods).cajas.map((c) => `${c.m.nombre} (${c.w} mm wide, ${c.h} mm tall${c.m.ubicacion ? `, ${c.m.ubicacion}` : ""})`).join("; ");
+  const prompt = `Image 0 is a photo of a room. Image 1 is the exact front-view drawing of new custom cabinets for one wall of that room (the dark line is the floor). Edit image 0: install exactly the cabinets of image 1 on the matching wall of the photo, at real scale and in correct perspective, as real ${estilo || "matte white melamine"} cabinets with slim metal handles, natural light and soft shadows. Cabinets: ${lista}. Keep EXACTLY the number and layout of doors, drawers and open niches of image 1; wall cabinets go up to the same height as the tall cabinet. Do not add or remove any other furniture or appliance. Keep the rest of the photo identical: same camera, framing, walls, tiles, floor, door, window and objects.`;
+  const base = await subir(sb, plano, "image/png");
+  const out = await cloudflare(foto, t[0], t[1], estilo, [plano], prompt);
+  out.ct = tipo(out.bytes);
+  return { base, render: await subir(sb, out.bytes, out.ct), modelo: "cloudflare-flux2-sin-marcar", avisos: null };
 }

@@ -5,6 +5,7 @@ import { callLLM } from "./llm.ts";
 import { despiece } from "./despiece.ts";
 import { enderezar } from "./enderezar.ts";
 import { fotorrealista } from "./fotorreal.ts";
+import { ubicar } from "./ubicar.ts";
 import { autorizado, ipHash, topeExterno, rendersDeSesion, registrar, TOPES, MSG_TOPE } from "./guard.ts";
 
 const OK = Deno.env.get("OPENAI_API_KEY") ?? "";
@@ -121,7 +122,7 @@ async function generarSVG(diseno){
   try{
     const mods=diseno.modulos||[];
     const paredes=[...new Set(mods.map(m=>m.pared||""))].map(p=>({p,ms:mods.filter(m=>(m.pared||"")===p)}));
-    const esAlac=m=>/alacena|a[eé]reo/i.test(`${m.familia??""} ${m.nombre??""}`)||m.fila==="alto";
+    const esAlac=m=>Number(m.alto_mm)<1500&&(/alacena|a[eé]reo/i.test(`${m.familia??""} ${m.nombre??""}`)||m.fila==="alto");
     const layout=paredes.map(({p,ms})=>{
       const colTop=Math.max(0,...ms.filter(m=>!esAlac(m)&&Number(m.alto_mm)>=1500).map(m=>Number(m.alto_mm)));
       let xA=0,xB=0;const cajas=[];
@@ -711,6 +712,7 @@ LECTURA DE PLANOS (v67):
         return json({ok:true,sesion_id:sid,modulos:g.mods,svg_tecnico:g.svg});
       }
       // v85: las 4 esquinas del mueble en cada foto del lugar (abajo-izq, abajo-der, arriba-der, arriba-izq, en px de la foto); null las borra.
+      if(accion==="ubicar"){const{data:sx}=await sb.from("cotizacion_sesiones").select("contexto_extra").eq("id",sid).maybeSingle();const c0=sx?.contexto_extra??{},fotos=c0.fotos_lugar??[],k=fotos.indexOf(body.url);if(k<0)return json({ok:false,error:"Esa foto no es de esta sesión."},400);const{data:d3}=await sb.from("cotizacion_diseno").select("modulos").eq("sesion_id",sid).maybeSingle();const mods=(d3?.modulos??[]).map(normMod),ps=[...new Set(mods.map(m=>m.pared||""))],ms=fotos.length===1?mods:mods.filter(m=>(m.pared||"")===ps[k]);if(!ms.length)return json({ok:false,error:"Esa pared no tiene módulos."},400);let u;try{u=await ubicar(body.url,ms);}catch(e){return json({ok:false,error:`No se pudo ubicar el mueble (${e.message}).`},502);}const{data:s5}=await sb.from("cotizacion_sesiones").select("contexto_extra").eq("id",sid).maybeSingle();const c1=s5?.contexto_extra??{};await sb.from("cotizacion_sesiones").update({contexto_extra:{...c1,superposicion:{...(c1.superposicion??{}),[body.url]:u.puntos},fotorrealista:{...(c1.fotorrealista??{}),[body.url]:null}}}).eq("id",sid);return json({ok:true,puntos:u.puntos,modelo:u.modelo});}
       if(accion==="guardar_puntos"){const pts=body.puntos;if(pts!==null&&!(Array.isArray(pts)&&pts.length===4&&pts.every(q=>Array.isArray(q)&&q.length===2&&q.every(Number.isFinite))))return json({ok:false,error:"Puntos inválidos."},400);const{data:sx}=await sb.from("cotizacion_sesiones").select("contexto_extra").eq("id",sid).maybeSingle();const c0=sx?.contexto_extra??{};if(!(c0.fotos_lugar??[]).includes(body.url))return json({ok:false,error:"Esa foto no es de esta sesión."},400);await sb.from("cotizacion_sesiones").update({contexto_extra:{...c0,superposicion:{...(c0.superposicion??{}),[body.url]:pts},fotorrealista:{...(c0.fotorrealista??{}),[body.url]:null}}}).eq("id",sid);return json({ok:true});}
       // v86: render fotorrealista de una pared desde el dibujo aprobado (la app lo recorta a la silueta del mueble sobre la foto original).
       if(accion==="fotorrealista"){const{data:sx}=await sb.from("cotizacion_sesiones").select("contexto_extra").eq("id",sid).maybeSingle();const c0=sx?.contexto_extra??{},fotos=c0.fotos_lugar??[],k=fotos.indexOf(body.url),pts=c0.superposicion?.[body.url];if(k<0)return json({ok:false,error:"Esa foto no es de esta sesión."},400);if(!Array.isArray(pts)||pts.length!==4)return json({ok:false,error:"Marcá primero las 4 esquinas del mueble en esta foto."},400);const{data:d3}=await sb.from("cotizacion_diseno").select("modulos").eq("sesion_id",sid).maybeSingle();const mods=(d3?.modulos??[]).map(normMod),ps=[...new Set(mods.map(m=>m.pared||""))],ms=fotos.length===1?mods:mods.filter(m=>(m.pared||"")===ps[k]);if(!ms.length)return json({ok:false,error:"Esa pared no tiene módulos."},400);const f=await fotorrealista({sb,url:body.url,pts,mods:ms,estilo:c0.estilo,subir});await reg({sesion_id:sid,modelo:f.modelo??"fotorrealista-error",renders:f.render?1:0});if(f.render){const{data:s4}=await sb.from("cotizacion_sesiones").select("contexto_extra").eq("id",sid).maybeSingle();const c1=s4?.contexto_extra??{};await sb.from("cotizacion_sesiones").update({contexto_extra:{...c1,fotorrealista:{...(c1.fotorrealista??{}),[body.url]:{base:f.base,render:f.render,ia:f.ia,modelo:f.modelo}}}}).eq("id",sid);}return json({ok:!!f.render,sesion_id:sid,...f,error:f.render?null:`No se pudo generar el render fotorrealista (${f.avisos}).`});}
@@ -722,7 +724,12 @@ LECTURA DE PLANOS (v67):
         const cambio=body.cambio?String(body.cambio).slice(0,400):"";const previos=cambio?(d2.render_urls?.length?d2.render_urls:[d2.render_fotorrealista_url]).filter(Boolean):[];
         const fotos=await fotosLugar(sb,sid);let rs;
         // v85: con fotos del lugar no se genera imagen: la app dibuja el diseno exacto sobre cada foto (4 esquinas marcadas a mano). La IA cambiaba puertas y medidas.
-        if(fotos.length){await sb.from("cotizacion_diseno").update({svg_aprobado:true,svg_aprobado_at:new Date().toISOString()}).eq("sesion_id",sid);const{data:sx}=await sb.from("cotizacion_sesiones").select("contexto_extra").eq("id",sid).maybeSingle();return json({ok:true,sesion_id:sid,dibujo:true,fotos_lugar:fotos,superposicion:sx?.contexto_extra?.superposicion??{},fotorrealista:sx?.contexto_extra?.fotorrealista??{},render_url:null,render_urls:[]});}
+        if(fotos.length){await sb.from("cotizacion_diseno").update({svg_aprobado:true,svg_aprobado_at:new Date().toISOString()}).eq("sesion_id",sid);const{data:sx}=await sb.from("cotizacion_sesiones").select("contexto_extra").eq("id",sid).maybeSingle();
+          // v88: cada foto sin esquinas se ubica sola (Gemini visión, gratis); si falla queda la posición de respaldo de la app
+          const sup={...(sx?.contexto_extra?.superposicion??{})},mods=(d2.modulos??[]).map(normMod),ps=[...new Set(mods.map(m=>m.pared||""))],avisos=[];
+          await Promise.all(fotos.map(async(u,k)=>{if(Array.isArray(sup[u])&&sup[u].length===4)return;const ms=fotos.length===1?mods:mods.filter(m=>(m.pared||"")===ps[k]);if(!ms.length)return;try{sup[u]=(await ubicar(u,ms)).puntos;}catch(e){avisos.push(`Pared ${k+1}: ${e.message}`);}}));
+          const{data:s5}=await sb.from("cotizacion_sesiones").select("contexto_extra").eq("id",sid).maybeSingle();await sb.from("cotizacion_sesiones").update({contexto_extra:{...(s5?.contexto_extra??{}),superposicion:sup}}).eq("id",sid);
+          return json({ok:true,sesion_id:sid,dibujo:true,fotos_lugar:fotos,superposicion:sup,fotorrealista:sx?.contexto_extra?.fotorrealista??{},avisos:avisos.join(" | ")||null,render_url:null,render_urls:[]});}
         if(previos.length)rs=await Promise.all(previos.map(async u=>renderFoto(sb,cambio,await renderPrevio(u),"foto",prompt,u)));
         if(!rs?.length)rs=[await renderFoto(sb,prompt,base3d)];
         const urls=rs.map(r=>r.url).filter(Boolean),ru=urls[0]??null,rm=rs.find(r=>r.url)?.modelo,av=rs.map(r=>r.avisos||(r.url?null:r.error)).filter(Boolean).join(" | ")||null,re=rs.map(r=>r.error).filter(Boolean).join(" | ");await reg({sesion_id:sid,modelo:rm??"render-error",renders:urls.length});

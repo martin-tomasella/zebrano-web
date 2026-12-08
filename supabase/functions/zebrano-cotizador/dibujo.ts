@@ -5,7 +5,7 @@
 // Misma ubicación que el plano técnico (generarSVG) y que SuperposicionFoto.jsx.
 
 export function layoutPared(mods) {
-  const esAlac = (m) => /alacena|a[eé]reo/i.test(`${m.familia ?? ""} ${m.nombre ?? ""}`);
+  const esAlac = (m) => Number(m.alto_mm) < 1500 && /alacena|a[eé]reo/i.test(`${m.familia ?? ""} ${m.nombre ?? ""}`); // v88: "Torre ... + alacena" es columna
   const colTop = Math.max(0, ...mods.filter((m) => !esAlac(m) && Number(m.alto_mm) >= 1500).map((m) => Number(m.alto_mm)));
   let xA = 0, xB = 0;
   const cajas = [];

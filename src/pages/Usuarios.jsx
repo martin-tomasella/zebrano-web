@@ -197,7 +197,7 @@ export default function Usuarios() {
                 {pw.error && <div style={{ background:'rgb(var(--z-danger-c) / 0.1)', color:'#C43428', padding:'8px 12px', borderRadius:'var(--radius-sm)', fontSize:13, marginBottom:14 }}>{pw.error}</div>}
                 <div style={{ display:'flex', gap:10, justifyContent:'flex-end' }}>
                   <Btn variant="ghost" onClick={() => setPw(null)}>Cancelar</Btn>
-                  <Btn disabled={pw.saving}>{pw.saving ? 'Guardando...' : 'Guardar'}</Btn>
+                  <Btn type="submit" disabled={pw.saving}>{pw.saving ? 'Guardando...' : 'Guardar'}</Btn>
                 </div>
               </form>
             )}
@@ -214,9 +214,9 @@ export default function Usuarios() {
               <button onClick={() => setModal(false)} style={{ background:'none', border:'none', color:'var(--z-text-3)', cursor:'pointer', fontSize:18 }}>&times;</button>
             </div>
             <form onSubmit={crearUsuario}>
-              <Input label="Nombre completo" value={form.nombre} onChange={e => setForm({...form,nombre:e.target.value})} placeholder="Ej: Carlos P\u00e9rez" required />
+              <Input label="Nombre completo" value={form.nombre} onChange={e => setForm({...form,nombre:e.target.value})} placeholder="Ej: Carlos Pérez" required />
               <Input label="Email" type="email" value={form.email} onChange={e => setForm({...form,email:e.target.value})} placeholder="carlos@zebrano.com" required />
-              <Input label="Contrase\u00f1a" type="password" value={form.password} onChange={e => setForm({...form,password:e.target.value})} placeholder="M\u00ednimo 6 caracteres" required />
+              <Input label="Contraseña" type="password" value={form.password} onChange={e => setForm({...form,password:e.target.value})} placeholder="Mínimo 6 caracteres" required />
               <Input label="Costo/hora (ARS)" type="number" value={form.costo_hora_ars} onChange={e => setForm({...form,costo_hora_ars:e.target.value})} placeholder="Ej: 2400" />
               <div style={{ marginBottom:16 }}>
                 <label style={{ display:'block', fontFamily:'var(--font-mono)', fontSize:11.5, color:'var(--z-hint)', marginBottom:5, }}>Rol</label>
@@ -231,7 +231,7 @@ export default function Usuarios() {
               {error && <div style={{ background:'rgb(var(--z-danger-c) / 0.1)', color:'#C43428', padding:'8px 12px', borderRadius:'var(--radius-sm)', fontSize:13, marginBottom:14, border:'1px solid rgb(var(--z-danger-c) / 0.25)' }}>{error}</div>}
               <div style={{ display:'flex', gap:10, justifyContent:'flex-end' }}>
                 <Btn variant="ghost" onClick={() => setModal(false)}>Cancelar</Btn>
-                <Btn disabled={saving}>{saving ? 'Creando...' : 'Crear usuario'}</Btn>
+                <Btn type="submit" disabled={saving}>{saving ? 'Creando...' : 'Crear usuario'}</Btn>
               </div>
             </form>
           </Card>

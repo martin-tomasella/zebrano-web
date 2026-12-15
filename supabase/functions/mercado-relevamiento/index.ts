@@ -60,6 +60,7 @@ Deno.serve(async (req) => {
   const { data: autorizado } = await sb.rpc("cron_key_ok", { k: req.headers.get("x-cron-key") || "" });
   if (!autorizado) return json({ ok: false, error: "no autorizado" }, 401);
   try {
+    if (!CLIENT_ID || !CLIENT_SECRET) throw new Error("Faltan ML_CLIENT_ID y ML_CLIENT_SECRET en los secrets de Supabase");
     const tok = await tokenML();
     const H = { Authorization: `Bearer ${tok}` };
     const { data: prods } = await sb.from("mercado_productos").select("id,ext_id").eq("activo", true).like("ext_id", "MLA%");
@@ -83,8 +84,9 @@ Deno.serve(async (req) => {
         ok++;
       } catch (e) { errores.push(`${p.ext_id}: ${(e as Error).message}`); }
     }
-    await estado({ ok: true, actualizados: ok, total: prods?.length || 0, errores: errores.slice(0, 20) });
-    return json({ ok: true, actualizados: ok, errores });
+    // Sin ningún precio nuevo es una falla, no un éxito (mercado_verificar() la marca como error en el cron).
+    await estado({ ok: ok > 0, actualizados: ok, total: prods?.length || 0, errores: errores.slice(0, 20) });
+    return json({ ok: ok > 0, actualizados: ok, errores }, ok > 0 ? 200 : 500);
   } catch (e) {
     await estado({ ok: false, error: (e as Error).message });
     return json({ ok: false, error: (e as Error).message }, 500);

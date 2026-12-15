@@ -1,5 +1,10 @@
 # Changelog
 
+## 15/12/2026 — Arreglos de la auditoría (orden #8)
+- **Seguridad**: la vista `personal_nombres` dejó de ser SECURITY DEFINER (ahora `security_invoker`, lee de `personal_nombres_lista()`, que devuelve solo nombre/puesto a empleados). De las 23 funciones SECURITY DEFINER que podía ejecutar un usuario logueado, a 8 se les sacó EXECUTE (nadie logueado las usa); las 15 restantes lo necesitan (políticas RLS o botones de la web, todas validan rol adentro y tienen `search_path` fijo). Detalle de cada una en `supabase/migrations/20261215_seguridad_definer.sql`.
+- **Mercado**: no había precios nuevos desde el 21/10 porque nunca se conectó Mercado Libre (faltan los secrets `ML_CLIENT_ID`/`ML_CLIENT_SECRET` y no hay token). La carga del 21/10 fue manual desde mejorescompras.com.ar (hoy bloquea bots, igual que la web de ML). La función ahora devuelve error si no actualiza ningún precio, y el cron nuevo `mercado-verificar` (lunes 05:20 UTC) queda en `failed` con el motivo. Falta que Martín cree la app de ML y conecte la cuenta.
+- **Prospector**: el 502 de Overpass era "servidor al tope" a las 11:00 UTC. El descubrimiento pasa a los lunes 04:00 UTC, con consulta más liviana (`timeout:60`, `maxsize` 64 MB) y reintento a las 06:00 UTC si falló.
+
 ## 07/12/2026 — Render sobre la foto del lugar (en curso)
 - **Un render por pared sobre su foto** (cotizador v80/v80.1) y **superposición técnica sin IA** en Nuevo trabajo. Código en `main`; falta la clave `POLLINATIONS_API_KEY` y publicar `zebrano-cotizador`. Detalle y pasos: [docs/traspaso-render-sobre-foto-07-12-2026.md](docs/traspaso-render-sobre-foto-07-12-2026.md).
 

@@ -1,4 +1,4 @@
-// Áreas de la oficina virtual, etapas del tablero y colores de estado (compartido entre la página y la escena 3D, sin cargar three.js).
+// Áreas de la oficina virtual, etapas del tablero y colores de estado (compartido entre la página y la planta de la oficina).
 // Rediseño 14/11/2026: planta compacta y ancha (≈34 × 15 m) para que el plano general llene pantallas anchas.
 export const AREAS = {
   comercial:   { label: 'COMERCIAL', x: -9, z: -3.6, alfombra: '#e9d6c0' },

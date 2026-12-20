@@ -1,14 +1,14 @@
-import React, { useEffect, useState, useCallback, useRef, Suspense } from 'react'
+import React, { useEffect, useState, useCallback, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { authFetch as fetch } from '../lib/authFetch'
 import { Layout, Topbar, PageContent } from '../components/Layout'
 import { AREAS, COLOR_ESTADO, ETAPAS } from '../lib/oficina'
-const Oficina3D = React.lazy(() => import('../components/Oficina3D'))
+import OficinaPlano from '../components/OficinaPlano'
 
 // Oficina virtual (14/11/2026): el equipo de agentes de Zebrano trabajando, con su bandeja.
 // Lo que se aprueba acá se ejecuta igual que si se aprobara en Alfred, y Alfred queda avisado.
-// Escritorio: indicadores + oficina 3D con las decisiones al lado + tablero por etapas. Celular: sin 3D (no se carga three.js).
+// Escritorio: indicadores + planta de la oficina (SVG animado) con las decisiones al lado + tablero por etapas. Celular: la planta se desplaza de costado.
 const FN_OFICINA = `${process.env.REACT_APP_SUPABASE_URL}/functions/v1/agente-zebrano/oficina/resolver`
 const ESTADO_TXT = { trabajando: 'Trabajando', esperando: 'Esperando tu aprobación', trabado: 'Trabado', libre: 'Sin tareas' }
 const hace = iso => { if (!iso) return ''; const m = Math.round((Date.now() - new Date(iso)) / 60000); return m < 1 ? 'recién' : m < 60 ? `hace ${m} min` : m < 1440 ? `hace ${Math.round(m / 60)} h` : `hace ${Math.round(m / 1440)} d` }
@@ -77,12 +77,10 @@ export default function Oficina() {
       </div>
 
       <div style={{ display: 'flex', gap: 14, alignItems: 'flex-start', flexWrap: movil ? 'wrap' : 'nowrap' }}>
-        {!movil && <div style={{ flex: '1 1 auto', minWidth: 0 }}>
-          <Suspense fallback={<div style={{ height: alto3d }} />}>
-            <Oficina3D datos={datos} vista={vista} seguir={seguir} onSelect={setSel} alto={alto3d} />
-          </Suspense>
+        <div style={{ flex: movil ? '1 1 100%' : '1 1 auto', minWidth: 0 }}>
+          <OficinaPlano datos={datos} vista={vista} seguir={seguir} onSelect={setSel} alto={movil ? undefined : alto3d} />
           <Leyenda />
-        </div>}
+        </div>
         <div style={{ flex: movil ? '1 1 100%' : '0 0 360px', minWidth: 0 }}>
           {agente ? <PanelAgente a={agente} onCerrar={() => setSel(null)} onCambio={cargar} alto={movil ? undefined : alto3d} />
             : <Decisiones agentes={agentes} actividad={actividad} onSel={setSel} alto={movil ? undefined : alto3d} />}

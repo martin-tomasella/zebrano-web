@@ -268,7 +268,7 @@ function PanelAgente({ a, movil, usuario, ensena, ultimaAct, onCerrar, onCambio 
 
   const traerMsgs = useCallback(async () => {
     if (!usuario) return
-    const { data } = await supabase.from('agente_mensajes').select('id,autor,texto,estado,error,via,meta,created_at').eq('agente', a.slug).eq('usuario', usuario).order('created_at').limit(200)
+    const { data } = await supabase.from('agente_mensajes').select('id,autor,texto,estado,error,via,meta,adjunto,created_at').eq('agente', a.slug).eq('usuario', usuario).order('created_at').limit(200)
     setMsgs(data || [])
   }, [a.slug, usuario])
   useEffect(() => {
@@ -341,7 +341,7 @@ function PanelAgente({ a, movil, usuario, ensena, ultimaAct, onCerrar, onCambio 
         </button>)}
       </div>
       <div role="tabpanel" id={`ofp-tp-${tab}`} aria-labelledby={`ofp-tab-${tab}`} className="z-drawer-body ofp-cuerpo" tabIndex={tab === 'chat' ? -1 : 0}>
-        {tab === 'chat' && <Chat a={a} msgs={msgs} vivo={vivo} sinUsuario={!usuario} onEnviado={traerMsgs} />}
+        {tab === 'chat' && <Chat a={a} msgs={msgs} vivo={vivo} usuario={usuario} sinUsuario={!usuario} onEnviado={traerMsgs} />}
         {tab === 'aprendio' && <Aprendio a={a} memoria={memoria} ensena={ensena} onCambio={traerMemoria} />}
 
         {tab === 'hecho' && (cargando ? <div style={{ fontSize: 13 }}>Cargando…</div>
@@ -382,24 +382,79 @@ function PanelAgente({ a, movil, usuario, ensena, ultimaAct, onCerrar, onCambio 
 // Chat directo: lo que se escribe queda en agente_mensajes con el usuario. No se inventan respuestas: solo se muestran las que llegan.
 const ESTADO_MSG = { pendiente: ' · enviado, pendiente de respuesta', respondido: ' · respondido', error: ' · sin respuesta' }
 const plural = (n, uno, varios) => `${n} ${n === 1 ? uno : varios}`
-function Chat({ a, msgs, vivo, sinUsuario, onEnviado }) {
+// Voz (orden #21): dictado con la Web Speech API del navegador; el texto cae en el campo para revisarlo y se envía como cualquier mensaje.
+// Imágenes: jpg/png/webp hasta 5 MB al bucket privado oficina-adjuntos (carpeta del usuario); el agente la baja y la mira antes de responder.
+const TIPOS_IMG = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }
+const MAX_IMG = 5 * 1024 * 1024
+const ERROR_VOZ = { 'not-allowed': 'No diste permiso para usar el micrófono. Podés seguir escribiendo.', 'service-not-allowed': 'Tu navegador no permite dictado. Podés seguir escribiendo.', 'no-speech': 'No escuché nada. Probá de nuevo o escribí.', 'audio-capture': 'No encontré un micrófono. Podés seguir escribiendo.', network: 'Tu navegador no permite dictado ahora (no llega a su servicio de voz). Podés seguir escribiendo.' }
+function Chat({ a, msgs, vivo, usuario, sinUsuario, onEnviado }) {
   const [txt, setTxt] = useState(''), [enviando, setEnviando] = useState(false), [err, setErr] = useState('')
-  const fin = useRef(null)
+  const [img, setImg] = useState(null), [arrastra, setArrastra] = useState(false), [urls, setUrls] = useState({})
+  const [dicta, setDicta] = useState(false), [vozMsg, setVozMsg] = useState('')
+  const fin = useRef(null), campo = useRef(null), archivo = useRef(null), rec = useRef(null)
   useEffect(() => { fin.current?.scrollIntoView({ block: 'end' }) }, [msgs.length])
+  useEffect(() => () => rec.current?.abort(), [])
+  useEffect(() => () => { if (img) URL.revokeObjectURL(img.url) }, [img])
+  // Miniaturas: enlaces firmados de 1 h para las imágenes de la charla (el bucket es privado).
+  const rutas = msgs.map(m => m.adjunto?.ruta).filter(r => r && !urls[r])
+  useEffect(() => {
+    if (!rutas.length) return
+    supabase.storage.from('oficina-adjuntos').createSignedUrls(rutas, 3600).then(({ data }) => {
+      const n = {}; (data || []).forEach(x => { n[x.path] = x.signedUrl || '' }); setUrls(u => ({ ...u, ...n }))
+    })
+  }, [rutas.join('|')])
+
+  function elegir(f) {
+    if (!f) return
+    if (!TIPOS_IMG[f.type]) return setErr('Solo imágenes jpg, png o webp.')
+    if (f.size > MAX_IMG) return setErr(`La imagen pesa ${(f.size / 1048576).toFixed(1)} MB: el máximo es 5 MB.`)
+    setErr(''); setImg({ f, url: URL.createObjectURL(f) })
+  }
+  const pegar = e => { const f = [...(e.clipboardData?.files || [])].find(x => x.type.startsWith('image/')); if (f) { e.preventDefault(); elegir(f) } }
+  const soltar = e => { e.preventDefault(); setArrastra(false); elegir(e.dataTransfer?.files?.[0]) }
+
+  function dictar() {
+    if (dicta) return rec.current?.stop()
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition
+    if (!SR) return setVozMsg('Tu navegador no permite dictado. Podés seguir escribiendo (en Chrome o Edge sí funciona).')
+    const r = new SR(), base = txt.trim()
+    r.lang = 'es-AR'; r.interimResults = true; r.continuous = true
+    r.onresult = ev => { const dicho = [...ev.results].map(x => x[0].transcript).join('').trim(); setTxt(base && dicho ? base + ' ' + dicho : base || dicho) }
+    r.onerror = ev => { if (ev.error !== 'aborted') setVozMsg(ERROR_VOZ[ev.error] || 'Tu navegador no permite dictado ahora. Podés seguir escribiendo.') }
+    r.onend = () => { setDicta(false); rec.current = null; campo.current?.focus() }
+    try { r.start(); rec.current = r; setDicta(true); setVozMsg('') } catch { setVozMsg('Tu navegador no permite dictado. Podés seguir escribiendo.') }
+  }
+  // Esc mientras dicta: corta el dictado y no cierra el panel.
+  useEffect(() => {
+    if (!dicta) return
+    const k = e => { if (e.key === 'Escape') { e.stopPropagation(); rec.current?.stop() } }
+    document.addEventListener('keydown', k, true)
+    return () => document.removeEventListener('keydown', k, true)
+  }, [dicta])
+
   async function enviar(e) {
     e.preventDefault()
-    const t = txt.trim(); if (!t || enviando) return
+    const t = txt.trim(); if ((!t && !img) || enviando) return
+    rec.current?.stop()
     setEnviando(true); setErr('')
-    const { error } = await supabase.rpc('oficina_mensaje', { p_agente: a.slug, p_texto: t })
-    if (error) setErr('No se pudo enviar: ' + error.message); else { setTxt(''); onEnviado() }
+    let error
+    if (img) {
+      const ruta = `${usuario}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${TIPOS_IMG[img.f.type]}`
+      ;({ error } = await supabase.storage.from('oficina-adjuntos').upload(ruta, img.f, { contentType: img.f.type }))
+      if (!error) ({ error } = await supabase.rpc('oficina_mensaje_imagen', { p_agente: a.slug, p_texto: t, p_ruta: ruta, p_nombre: img.f.name || 'imagen' }))
+    } else ({ error } = await supabase.rpc('oficina_mensaje', { p_agente: a.slug, p_texto: t }))
+    if (error) setErr('No se pudo enviar: ' + error.message); else { setTxt(''); setImg(null); onEnviado() }
     setEnviando(false)
   }
   const pendiente = msgs.some(m => m.autor === 'usuario' && m.estado === 'pendiente')
   const ultimo = [...msgs].reverse().find(m => m.autor === 'usuario'), fallo = ultimo?.estado === 'error' ? ultimo : null
-  return <div className="ofp-chat">
+  return <div className={`ofp-chat${arrastra ? ' arrastra' : ''}`} onDragOver={e => { if (!sinUsuario) { e.preventDefault(); setArrastra(true) } }} onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget)) setArrastra(false) }} onDrop={soltar}>
     <div className="ofp-msgs" role="log" aria-live="polite" aria-label={`Conversación con ${a.nombre}`}>
-      {msgs.length === 0 && <div className="ofp-vacio">Escribile a {a.nombre} un pedido, una pregunta o una corrección ("de ahora en más…"). Te contesta acá, y lo que le enseñes lo guarda en Aprendió. Queda registrado con tu usuario y lo ven Zebrano y Alfred.</div>}
+      {msgs.length === 0 && <div className="ofp-vacio">Escribile o dictale a {a.nombre} un pedido, una pregunta o una corrección ("de ahora en más…"), o mandale una imagen para que la lea y te dé ideas. Te contesta acá, y lo que le enseñes lo guarda en Aprendió. Queda registrado con tu usuario y lo ven Zebrano y Alfred.</div>}
       {msgs.map(m => <div key={m.id} className={`ofp-msg ${m.autor === 'usuario' ? 'yo' : 'el'}`}>
+        {m.adjunto?.ruta && (urls[m.adjunto.ruta]
+          ? <a href={urls[m.adjunto.ruta]} target="_blank" rel="noreferrer" className="ofp-mini"><img src={urls[m.adjunto.ruta]} alt={`Imagen adjunta${m.adjunto.nombre ? ': ' + m.adjunto.nombre : ''}`} loading="lazy" /></a>
+          : <div className="ofp-mini vacia">{urls[m.adjunto.ruta] === '' ? 'Imagen no disponible' : 'Imagen…'}</div>)}
         <div style={{ whiteSpace: 'pre-wrap' }}>{m.texto}</div>
         {m.autor === 'agente' && (m.meta?.guardados?.length > 0 || m.meta?.propuestas?.length > 0) && <div className="ofp-hizo">
           {m.meta.guardados?.length > 0 && <span>Guardó {plural(m.meta.guardados.length, 'cosa', 'cosas')} en Aprendió</span>}
@@ -413,10 +468,24 @@ function Chat({ a, msgs, vivo, sinUsuario, onEnviado }) {
     {pendiente && !vivo && <div className="ofp-aviso" role="status">Mensaje enviado, pendiente de respuesta. El servicio que hace contestar a {a.nombre} no está conectado ahora: tu mensaje quedó en su cola y la respuesta aparece acá sola cuando vuelva.</div>}
     {fallo && !pendiente && <div className="ofp-aviso error" role="alert">No pude responder{fallo.error ? ` (${fallo.error})` : ''}. Tu mensaje quedó registrado; volvé a escribirlo en un rato.</div>}
     {err && <div role="alert" style={{ fontSize: 12.5, color: 'var(--z-error)' }}>{err}</div>}
+    {vozMsg && <div role="alert" className="ofp-aviso">{vozMsg}</div>}
+    {dicta && <div role="status" className="ofp-aviso voz">Escuchando… hablá y revisá el texto antes de enviar. Esc o el micrófono para terminar.</div>}
+    {img && <div className="ofp-adj">
+      <img src={img.url} alt="" />
+      <span>{img.f.name || 'Imagen pegada'} · {img.f.size < 1048576 ? Math.ceil(img.f.size / 1024) + ' KB' : (img.f.size / 1048576).toFixed(1) + ' MB'}</span>
+      <button type="button" className="btn btn-quiet" onClick={() => setImg(null)} aria-label="Quitar la imagen adjunta">✕</button>
+    </div>}
     <form onSubmit={enviar} className="ofp-form">
-      <textarea value={txt} onChange={e => setTxt(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) enviar(e) }} rows={2} maxLength={4000}
+      <input ref={archivo} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={e => { elegir(e.target.files?.[0]); e.target.value = '' }} />
+      <button type="button" className="btn btn-quiet ofp-ico" onClick={() => archivo.current?.click()} disabled={sinUsuario || enviando} aria-label="Adjuntar una imagen (jpg, png o webp, hasta 5 MB)" title="Adjuntar imagen (también podés pegarla o arrastrarla)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.5l-8.5 8.5a5 5 0 01-7-7L14 5.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4L16 8.5" /></svg>
+      </button>
+      <button type="button" className={`btn btn-quiet ofp-ico${dicta ? ' activo' : ''}`} onClick={dictar} disabled={sinUsuario || enviando} aria-pressed={dicta} aria-label={dicta ? 'Terminar el dictado' : 'Dictar el mensaje por voz'} title={dicta ? 'Terminar el dictado (Esc)' : 'Dictar por voz'}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0014 0M12 18v3" /></svg>
+      </button>
+      <textarea ref={campo} value={txt} onChange={e => setTxt(e.target.value)} onPaste={pegar} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) enviar(e) }} rows={2} maxLength={4000}
         placeholder={`Mensaje para ${a.nombre}…`} aria-label={`Mensaje para ${a.nombre}`} disabled={sinUsuario} />
-      <button type="submit" className="btn btn-primary" disabled={enviando || sinUsuario || !txt.trim()}>{enviando ? 'Enviando…' : 'Enviar'}</button>
+      <button type="submit" className="btn btn-primary" disabled={enviando || sinUsuario || (!txt.trim() && !img)}>{enviando ? 'Enviando…' : 'Enviar'}</button>
     </form>
   </div>
 }
@@ -462,13 +531,27 @@ const CSS_PANEL = `
 .ofp-form{display:flex;gap:8px;align-items:flex-end}
 .ofp-form textarea{flex:1;resize:none;font-size:14px;min-height:44px}
 .ofp-form .btn{min-height:44px}
+.ofp-ico{min-width:44px;width:44px;padding:0;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+.ofp-ico svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.ofp-ico:focus-visible{outline:2px solid var(--z-primary);outline-offset:2px}
+.ofp-ico.activo{background:rgb(229 72 77 / .14);color:var(--z-error);animation:ofpLatido 1.4s infinite ease-in-out}
+.ofp-aviso.voz{background:rgb(229 72 77 / .08)}
+.ofp-chat.arrastra{outline:2px dashed var(--z-primary);outline-offset:4px;border-radius:12px}
+.ofp-adj{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--z-text-2);border:1px solid var(--z-border);border-radius:10px;padding:4px 4px 4px 6px}
+.ofp-adj img{width:44px;height:44px;object-fit:cover;border-radius:6px}
+.ofp-adj span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ofp-adj .btn{min-width:44px;min-height:44px}
+.ofp-mini{display:block;margin-bottom:6px}
+.ofp-mini img{display:block;max-width:100%;max-height:200px;border-radius:10px;object-fit:contain;background:rgb(0 0 0 / .06)}
+.ofp-mini.vacia{font-size:12px;opacity:.8;padding:20px 12px;border-radius:10px;background:rgb(0 0 0 / .08)}
 @keyframes ofpLado{from{transform:translateX(28px);opacity:0}}
 @keyframes ofpLadoSale{to{transform:translateX(28px);opacity:0}}
 @keyframes ofpHoja{from{transform:translateY(100%)}}
 @keyframes ofpHojaSale{to{transform:translateY(100%)}}
 @keyframes ofpFade{from{opacity:0}}
+@keyframes ofpLatido{0%,100%{box-shadow:0 0 0 0 rgb(229 72 77 / .35)}50%{box-shadow:0 0 0 6px rgb(229 72 77 / 0)}}
 @keyframes ofpPunto{0%,80%,100%{opacity:.25;transform:translateY(0)}40%{opacity:1;transform:translateY(-3px)}}
-@media (prefers-reduced-motion: reduce){.ofp,.ofp-fondo,.ofp-puntos i{animation:none!important}}
+@media (prefers-reduced-motion: reduce){.ofp,.ofp-fondo,.ofp-puntos i,.ofp-ico.activo{animation:none!important}}
 `
 
 // Lo que aprendió: instrucciones del chat, propuestas aprobadas y aprendizajes del repaso diario. Entra en el contexto del agente mientras esté vigente.

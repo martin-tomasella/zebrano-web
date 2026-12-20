@@ -8,6 +8,7 @@
 // Conversación (orden #20): GET /alfred/mensajes?contexto=1 trae además el contexto armado de cada charla pendiente y los repasos del día;
 // el trabajador de alfred-core lo pasa al ejecutor de Claude y devuelve POST /alfred/responder { mensaje_id, salida } o { repaso, salida }
 // (o { ..., error } si no pudo). Lo aprendido queda en agente_memoria; GET /alfred/memoria lo deja leer a Alfred con usuario y hora.
+// Imágenes (orden #21): si la charla trae una imagen sin contestar, el prompt termina con los curl (enlace firmado, 15 min) para bajarla y verla.
 // Nada sale hacia terceros sin un /alfred/ejecutar o una aprobación en la Oficina. Modelo: llm-gateway (gratis) si está configurado; si no, respuestas armadas con datos.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
@@ -218,6 +219,21 @@ async function oficina(req: Request, path: string) {
   return json({ ok: true, estado, resultado });
 }
 
+// Imágenes del chat (orden #21): las que siguen sin contestar en esa charla, con un enlace firmado de 15 min para que el ejecutor
+// las baje a /trabajo/adjuntos/oficina/ y las mire con Read. Si no se puede firmar, se le avisa para que diga "no pude leer la imagen".
+async function bajarImagenes(m: any, usuario: string) {
+  const { data } = await sb.from("agente_mensajes").select("id,adjunto").eq("agente", m.agente).eq("usuario", usuario).eq("autor", "usuario")
+    .not("adjunto", "is", null).in("estado", ["pendiente", "error"]).lte("id", m.id).order("id");
+  if (!data?.length) return "";
+  const lineas = ["mkdir -p /trabajo/adjuntos/oficina"];
+  for (const x of data) {
+    const ext = ({ "image/png": "png", "image/webp": "webp" } as any)[x.adjunto?.tipo] || "jpg";
+    const { data: f } = await sb.storage.from("oficina-adjuntos").createSignedUrl(String(x.adjunto?.ruta || ""), 900);
+    lineas.push(f?.signedUrl ? `curl -sf -o /trabajo/adjuntos/oficina/${x.id}.${ext} '${f.signedUrl}'   # imagen ${x.id}` : `# imagen ${x.id}: no se pudo generar el enlace (no está en Storage)`);
+  }
+  return "\n\nIMÁGENES (corré cada comando y después abrí el archivo con Read):\n" + lineas.join("\n");
+}
+
 // ── Endpoints ───────────────────────────────────────────────────────────────
 Deno.serve(async (req) => {
   const path = new URL(req.url).pathname.replace(/^.*\/agente-zebrano/, "") || "/";
@@ -291,7 +307,7 @@ Deno.serve(async (req) => {
       const mensajes = [];
       for (const { usuario, ...m } of ult.values()) {
         const { data: prompt, error } = await sb.rpc("oficina_chat_contexto", { p_mensaje: m.id });
-        if (!error) mensajes.push({ ...m, prompt });
+        if (!error) mensajes.push({ ...m, prompt: prompt + (await bajarImagenes(m, usuario)) });
       }
       const { data: repasos } = await sb.rpc("oficina_repasos_del_dia");
       return json({ mensajes, repasos: repasos || [] });
@@ -300,7 +316,7 @@ Deno.serve(async (req) => {
     if (path === "/alfred/memoria" && req.method === "GET") {
       const [{ data: memoria }, { data: mensajes }] = await Promise.all([
         sb.from("agente_memoria").select("id,agente,tipo,texto,origen,mensaje_id,propuesta_id,usuario_nombre,vigente,created_at,cambiado_at").order("created_at", { ascending: false }).limit(200),
-        sb.from("agente_mensajes").select("id,agente,usuario_nombre,autor,texto,estado,error,via,respuesta_a,created_at").order("created_at", { ascending: false }).limit(100),
+        sb.from("agente_mensajes").select("id,agente,usuario_nombre,autor,texto,estado,error,via,respuesta_a,adjunto,created_at").order("created_at", { ascending: false }).limit(100),
       ]);
       return json({ memoria: memoria || [], mensajes: mensajes || [] });
     }

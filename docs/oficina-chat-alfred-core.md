@@ -38,3 +38,15 @@ Después, desplegar alfred-core (webhook de EasyPanel). En el log tiene que apar
 si falta una variable, `[oficina-chat] apagado: ...`. El ejecutor no necesita cambios.
 
 Prueba sin red del trabajador: `node docs/alfred-core/oficina-chat.check.mjs`.
+
+## Voz e imágenes (orden #21)
+
+- **Voz**: el micrófono del chat usa el reconocimiento de voz del navegador (Web Speech API, `es-AR`). En Chrome/Edge el audio lo
+  procesa el servicio de voz del propio navegador (no es una API nuestra ni tiene costo). El texto cae en el campo para revisarlo y
+  sale por `oficina_mensaje`, igual que lo escrito. Si el navegador no lo soporta (Firefox, algunos Safari) la pantalla lo dice.
+- **Imágenes**: jpg/png/webp hasta 5 MB al bucket privado `oficina-adjuntos` (carpeta = usuario; lo ve quien la mandó y admin) y
+  `oficina_mensaje_imagen()` guarda la referencia en `agente_mensajes.adjunto`. Al leer `GET /alfred/mensajes?contexto=1`, el prompt
+  de una charla con imagen sin contestar termina con un bloque `IMÁGENES` (curl con enlace firmado de 15 min a
+  `/trabajo/adjuntos/oficina/<id>.<ext>`), y el contexto le pide a Claude bajarla, mirarla con Read, decir qué vio y, si no puede,
+  responder "No pude leer la imagen". El ejecutor ya corre Claude con herramientas en esta máquina: **no hace falta cambiar
+  alfred-core ni el ejecutor** más allá del parche de la orden #20 (que sigue pendiente de desplegar).

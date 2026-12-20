@@ -5,6 +5,9 @@
 // lo mismo que /alfred/ejecutar y le avisa a Alfred; lo ya resuelto en un lado no se ejecuta dos veces en el otro.
 // Mensajes directos (20/12/2026): lo que un usuario le escribe a un agente desde la Oficina queda en agente_mensajes.
 // Alfred los lee con GET /alfred/mensajes y contesta con POST /alfred/responder { mensaje_id, texto } (la respuesta aparece en el chat).
+// Conversación (orden #20): GET /alfred/mensajes?contexto=1 trae además el contexto armado de cada charla pendiente y los repasos del día;
+// el trabajador de alfred-core lo pasa al ejecutor de Claude y devuelve POST /alfred/responder { mensaje_id, salida } o { repaso, salida }
+// (o { ..., error } si no pudo). Lo aprendido queda en agente_memoria; GET /alfred/memoria lo deja leer a Alfred con usuario y hora.
 // Nada sale hacia terceros sin un /alfred/ejecutar o una aprobación en la Oficina. Modelo: llm-gateway (gratis) si está configurado; si no, respuestas armadas con datos.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
@@ -82,6 +85,8 @@ async function llm(system: string, user: string) {
   const url = Deno.env.get("LLM_GATEWAY_URL") || (await ctx("llm_gateway_url"));
   const key = Deno.env.get("LLM_GATEWAY_KEY") || (await ctx("llm_gateway_key"));
   if (!url) return null;
+  const { data: mem } = await sb.from("agente_memoria").select("texto").eq("agente", "zebrano").eq("vigente", true).order("created_at").limit(40);
+  if (mem?.length) system += "\nLo que te enseñaron (aplicalo):\n" + mem.map((m: any) => "- " + m.texto).join("\n");
   try {
     const r = await fetch(`${url.replace(/\/$/, "")}/chat/completions`, {
       method: "POST", headers: { "Content-Type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
@@ -170,6 +175,8 @@ async function ejecutarPropuesta(p: any, texto_final: string, accion?: any): Pro
     if (pid) await sb.from("prospecto_conversaciones").insert({ prospecto_id: pid, canal: p?.accion?.canal || "whatsapp", direccion: "saliente", contenido: texto_final, tipo: "texto", enviado_por: null });
     await sb.from("prospectos").update({ ultimo_contacto: new Date().toISOString() }).eq("id", pid ?? "00000000-0000-0000-0000-000000000000");
     resultado = "Mensaje aprobado y registrado en la conversación del prospecto. WhatsApp Business aún no está conectado: enviarlo a mano desde el ERP.";
+  } else if (tipo === "mejora_agente") {
+    resultado = "Aprobada: el agente lo suma a lo que aprendió y lo aplica desde ahora.";
   } else if (tipo === "publicar_rrss") {
     resultado = "Publicación aprobada y guardada. Se publica cuando la cuenta de la red esté conectada.";
   } else {
@@ -274,19 +281,50 @@ Deno.serve(async (req) => {
     }
 
     if (path === "/alfred/mensajes" && req.method === "GET") {
-      const { data } = await sb.from("agente_mensajes").select("id,agente,usuario_nombre,texto,created_at").eq("autor", "usuario").eq("estado", "pendiente").order("created_at").limit(50);
-      return json({ mensajes: data || [] });
+      // Latido: la Oficina muestra "escribiendo…" solo si hay alguien leyendo esta cola.
+      await sb.from("zebrano_contexto").upsert({ clave: "oficina_chat_latido", valor: new Date().toISOString(), updated_at: new Date().toISOString() }, { onConflict: "clave" });
+      const { data } = await sb.from("agente_mensajes").select("id,agente,usuario,usuario_nombre,texto,created_at").eq("autor", "usuario").eq("estado", "pendiente").order("created_at").limit(50);
+      if (new URL(req.url).searchParams.get("contexto") !== "1") return json({ mensajes: (data || []).map(({ usuario, ...m }: any) => m) });
+      // Con contexto: el último pendiente de cada charla (la respuesta contesta también los anteriores) con el prompt armado.
+      const ult = new Map<string, any>();
+      for (const m of data || []) ult.set(m.agente + ":" + m.usuario, m);
+      const mensajes = [];
+      for (const { usuario, ...m } of ult.values()) {
+        const { data: prompt, error } = await sb.rpc("oficina_chat_contexto", { p_mensaje: m.id });
+        if (!error) mensajes.push({ ...m, prompt });
+      }
+      const { data: repasos } = await sb.rpc("oficina_repasos_del_dia");
+      return json({ mensajes, repasos: repasos || [] });
+    }
+
+    if (path === "/alfred/memoria" && req.method === "GET") {
+      const [{ data: memoria }, { data: mensajes }] = await Promise.all([
+        sb.from("agente_memoria").select("id,agente,tipo,texto,origen,mensaje_id,propuesta_id,usuario_nombre,vigente,created_at,cambiado_at").order("created_at", { ascending: false }).limit(200),
+        sb.from("agente_mensajes").select("id,agente,usuario_nombre,autor,texto,estado,error,via,respuesta_a,created_at").order("created_at", { ascending: false }).limit(100),
+      ]);
+      return json({ memoria: memoria || [], mensajes: mensajes || [] });
     }
 
     if (path === "/alfred/responder" && req.method === "POST") {
-      const texto = String(body.texto || "").trim().slice(0, 4000);
-      const { data: m } = await sb.from("agente_mensajes").select("*").eq("id", Number(body.mensaje_id) || 0).eq("autor", "usuario").maybeSingle();
-      if (!m || !texto) return json({ error: "Faltan mensaje_id válido o texto" }, 400);
-      const { data: r } = await sb.from("agente_mensajes").insert({ agente: m.agente, usuario: m.usuario, usuario_nombre: m.usuario_nombre, autor: "agente", texto, estado: "respondido", respuesta_a: m.id, via: "alfred" }).select("id").single();
-      await sb.from("agente_mensajes").update({ estado: "respondido", respondido_at: new Date().toISOString() }).eq("id", m.id);
-      await sb.from("agentes_actividad").insert({ agente: m.agente, estado: "hecho", tarea: `Respondió a ${m.usuario_nombre || "un usuario"}: ${texto}`.slice(0, 200), ref_tipo: "mensaje", ref_id: String(r?.id ?? m.id), usuario: m.usuario });
-      await log("mensaje_respuesta", { mensaje: m.id });
-      return json({ ok: true, id: r?.id });
+      // { mensaje_id, salida:{respuesta,guardar,propuestas} } (trabajador con Claude) · { mensaje_id, texto } (Alfred a mano) · { mensaje_id, error }
+      // { repaso: "<agente>", salida:{resumen,guardar,propuestas} } · { repaso, error }
+      const err = body.error ? String(body.error).slice(0, 300) : null;
+      if (body.repaso) {
+        const { data, error } = await sb.rpc("oficina_repaso_guardar", { p_agente: String(body.repaso), p_salida: body.salida ?? {}, p_error: err });
+        await log("repaso", { agente: body.repaso, error: err || error?.message || null });
+        return error ? json({ error: error.message }, 400) : json(data);
+      }
+      const id = Number(body.mensaje_id) || 0;
+      if (err) {
+        const { error } = await sb.rpc("oficina_chat_fallo", { p_mensaje: id, p_error: err });
+        await log("mensaje_fallo", { mensaje: id, error: err });
+        return error ? json({ error: error.message }, 400) : json({ ok: true });
+      }
+      const salida = body.salida && typeof body.salida === "object" ? body.salida : { respuesta: String(body.texto || "") };
+      const { data, error } = await sb.rpc("oficina_chat_responder", { p_mensaje: id, p_salida: salida, p_via: body.salida ? "claude" : "alfred" });
+      if (error) return json({ error: error.message === "respuesta vacía" ? "Faltan mensaje_id válido o texto" : error.message }, 400);
+      await log("mensaje_respuesta", { mensaje: id, ...data });
+      return json(data);
     }
 
     if (path === "/ciclo" && req.method === "POST") {
@@ -376,7 +414,7 @@ Deno.serve(async (req) => {
       if (body.reset) await sb.from("agente_propuestas").delete().eq("origen", "zebrano:prueba:1");
       return json(await proponer({ origen: "zebrano:prueba:1", tipo: "idea", titulo: "Prueba de conexión del agente Zebrano", descripcion: "Aprobala para cerrar la prueba de punta a punta.", prioridad: "baja", meta: "Conexión con Alfred", accion: {} }, key));
     }
-    return json({ error: "Ruta no encontrada", rutas: ["/alfred/estado", "/alfred/consulta", "/alfred/encargo", "/alfred/ejecutar", "/alfred/mensajes", "/alfred/responder", "/ciclo"] }, 404);
+    return json({ error: "Ruta no encontrada", rutas: ["/alfred/estado", "/alfred/consulta", "/alfred/encargo", "/alfred/ejecutar", "/alfred/mensajes", "/alfred/responder", "/alfred/memoria", "/ciclo"] }, 404);
   } catch (e) {
     await log("error", { path, error: (e as Error).message });
     return json({ error: (e as Error).message }, 500);

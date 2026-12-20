@@ -12,8 +12,10 @@ import OficinaPlano from '../components/OficinaPlano'
 // Lo que se aprueba acá se ejecuta igual que si se aprobara en Alfred, y Alfred queda avisado.
 // Escritorio: indicadores + planta de la oficina (SVG animado) con las decisiones al lado + tablero por etapas. Celular: la planta se desplaza de costado.
 // Centro de supervisión (20/12/2026): barra de equipo que filtra la escena y panel por agente (Chat, Hecho, Pendiente).
-// El chat escribe en agente_mensajes por la RPC oficina_mensaje (queda en agentes_actividad con el usuario); hoy no hay canal de
-// respuesta automática: el mensaje queda en cola y Alfred lo lee y contesta por agente-zebrano (/alfred/mensajes y /alfred/responder).
+// El chat escribe en agente_mensajes por la RPC oficina_mensaje (queda en agentes_actividad con el usuario).
+// Conversación (orden #20): el trabajador de alfred-core lee la cola por agente-zebrano (/alfred/mensajes?contexto=1), la respuesta la genera
+// Claude con el contexto del agente y vuelve por /alfred/responder. "Escribiendo…" solo si ese trabajador está conectado (oficina_chat_vivo);
+// si no, "pendiente de respuesta"; si falló, "no pude responder". Lo enseñado queda en agente_memoria (pestaña Aprendió).
 const FN_OFICINA = `${process.env.REACT_APP_SUPABASE_URL}/functions/v1/agente-zebrano/oficina/resolver`
 const ESTADO_TXT = { trabajando: 'Trabajando', esperando: 'Esperando tu aprobación', trabado: 'Trabado', libre: 'Sin tareas' }
 const hace = iso => { if (!iso) return ''; const m = Math.round((Date.now() - new Date(iso)) / 60000); return m < 1 ? 'recién' : m < 60 ? `hace ${m} min` : m < 1440 ? `hace ${Math.round(m / 60)} h` : `hace ${Math.round(m / 1440)} d` }
@@ -31,7 +33,7 @@ export default function Oficina() {
   const [actividad, setActividad] = useState([])
   const [vista, setVista] = useState(''), [seguir, setSeguir] = useState('')
   const [sel, setSel] = useState(null), [filtro, setFiltro] = useState('')
-  const { user } = useAuth()
+  const { user, profile } = useAuth()
   const ancho = useAncho(), movil = ancho < 900
   const ultimo = useRef('')
 
@@ -106,7 +108,7 @@ export default function Oficina() {
       </div>}
 
       <Etapas agentes={agentes} actividad={actividad} onSel={setSel} />
-      {agente && <PanelAgente key={agente.slug} a={agente} movil={movil} usuario={user?.id} ultimaAct={actividad.find(x => x.agente === agente.slug)?.id} onCerrar={cerrarPanel} onCambio={cargar} />}
+      {agente && <PanelAgente key={agente.slug} a={agente} movil={movil} usuario={user?.id} ensena={['admin', 'gestion', 'ventas'].includes(profile?.rol)} ultimaAct={actividad.find(x => x.agente === agente.slug)?.id} onCerrar={cerrarPanel} onCambio={cargar} />}
       </PageContent>
     </Layout>
   )
@@ -243,14 +245,14 @@ function BarraEquipo({ agentes, filtro, onFiltro }) {
 const fechaHora = iso => new Date(iso).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' })
 const RESULTADO = { hecho: ['Hecho', 'success'], trabajando: ['En curso', 'primary'], esperando: ['Esperando', 'warning'], trabado: ['Trabado', 'error'] }
 const supervisa = slug => slug === 'zebrano' ? 'Alfred. Lo que propone lo aprueba admin, gestión o ventas acá o en Alfred.' : 'Zebrano (jefe de oficina). Lo que propone lo aprueba admin, gestión o ventas acá o en Alfred.'
-const PESTANAS = [['chat', 'Chat'], ['hecho', 'Hecho'], ['pendiente', 'Pendiente']]
+const PESTANAS = [['chat', 'Chat'], ['hecho', 'Hecho'], ['pendiente', 'Pendiente'], ['aprendio', 'Aprendió']]
 const quieto = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
 
 // Panel del agente: lateral en escritorio (la escena sigue visible y lo resalta), hoja que sube desde abajo en celular.
-function PanelAgente({ a, movil, usuario, ultimaAct, onCerrar, onCambio }) {
+function PanelAgente({ a, movil, usuario, ensena, ultimaAct, onCerrar, onCambio }) {
   const [tab, setTab] = useState('chat'), [saliendo, setSaliendo] = useState(false)
   const [act, setAct] = useState([]), [props, setProps] = useState([]), [resultados, setResultados] = useState({}), [cargando, setCargando] = useState(true)
-  const [msgs, setMsgs] = useState([])
+  const [msgs, setMsgs] = useState([]), [vivo, setVivo] = useState(false), [memoria, setMemoria] = useState(null)
   const ref = useRef(null), volver = useRef(document.activeElement)
 
   const traer = useCallback(async () => {
@@ -266,7 +268,7 @@ function PanelAgente({ a, movil, usuario, ultimaAct, onCerrar, onCambio }) {
 
   const traerMsgs = useCallback(async () => {
     if (!usuario) return
-    const { data } = await supabase.from('agente_mensajes').select('id,autor,texto,estado,via,created_at').eq('agente', a.slug).eq('usuario', usuario).order('created_at').limit(200)
+    const { data } = await supabase.from('agente_mensajes').select('id,autor,texto,estado,error,via,meta,created_at').eq('agente', a.slug).eq('usuario', usuario).order('created_at').limit(200)
     setMsgs(data || [])
   }, [a.slug, usuario])
   useEffect(() => {
@@ -274,6 +276,21 @@ function PanelAgente({ a, movil, usuario, ultimaAct, onCerrar, onCambio }) {
     const ch = supabase.channel('oficina-chat-' + a.slug).on('postgres_changes', { event: '*', schema: 'public', table: 'agente_mensajes', filter: `agente=eq.${a.slug}` }, traerMsgs).subscribe()
     return () => { supabase.removeChannel(ch) }
   }, [traerMsgs, a.slug])
+  // Mientras haya un mensaje sin respuesta: sondeo liviano (por si Realtime se corta) y si el trabajador que responde está conectado.
+  const esperando = msgs.some(m => m.autor === 'usuario' && m.estado === 'pendiente')
+  useEffect(() => {
+    if (!esperando) return
+    const ver = () => supabase.rpc('oficina_chat_vivo').then(({ data }) => setVivo(!!data))
+    ver()
+    const t = setInterval(() => { ver(); traerMsgs() }, 10000)
+    return () => clearInterval(t)
+  }, [esperando, traerMsgs])
+  const traerMemoria = useCallback(async () => {
+    const { data } = await supabase.from('agente_memoria').select('id,tipo,texto,origen,usuario_nombre,vigente,created_at').eq('agente', a.slug).order('vigente', { ascending: false }).order('created_at', { ascending: false }).limit(100)
+    setMemoria(data || [])
+  }, [a.slug])
+  const nResp = msgs.filter(m => m.autor === 'agente').length
+  useEffect(() => { if (tab === 'aprendio') traerMemoria() }, [tab, traerMemoria, nResp, ultimaAct])
 
   const cerrar = useCallback(() => { if (quieto()) return onCerrar(); setSaliendo(true); setTimeout(onCerrar, 180) }, [onCerrar])
   useEffect(() => {
@@ -324,7 +341,8 @@ function PanelAgente({ a, movil, usuario, ultimaAct, onCerrar, onCambio }) {
         </button>)}
       </div>
       <div role="tabpanel" id={`ofp-tp-${tab}`} aria-labelledby={`ofp-tab-${tab}`} className="z-drawer-body ofp-cuerpo" tabIndex={tab === 'chat' ? -1 : 0}>
-        {tab === 'chat' && <Chat a={a} msgs={msgs} sinUsuario={!usuario} onEnviado={traerMsgs} />}
+        {tab === 'chat' && <Chat a={a} msgs={msgs} vivo={vivo} sinUsuario={!usuario} onEnviado={traerMsgs} />}
+        {tab === 'aprendio' && <Aprendio a={a} memoria={memoria} ensena={ensena} onCambio={traerMemoria} />}
 
         {tab === 'hecho' && (cargando ? <div style={{ fontSize: 13 }}>Cargando…</div>
           : act.length === 0 ? <div className="ofp-vacio">Todavía sin actividad registrada.</div>
@@ -333,7 +351,7 @@ function PanelAgente({ a, movil, usuario, ultimaAct, onCerrar, onCambio }) {
               return <li key={x.id}>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'baseline' }}>
                   <time dateTime={x.created_at} style={{ fontSize: 12, color: 'var(--z-text-3)', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{fechaHora(x.created_at)}</time>
-                  <span className={`badge badge-${tono}`} style={{ marginLeft: 'auto' }}>{x.ref_tipo === 'mensaje' ? 'Chat' : r}</span>
+                  <span className={`badge badge-${tono}`} style={{ marginLeft: 'auto' }}>{x.ref_tipo === 'mensaje' ? 'Chat' : x.ref_tipo === 'repaso' ? 'Repaso diario' : r}</span>
                 </div>
                 <div style={{ fontSize: 13.5, marginTop: 3 }}>{x.tarea}</div>
                 {resultados[x.ref_id] && <div style={{ fontSize: 12.5, color: 'var(--z-text-2)', marginTop: 2 }}>Resultado: {resultados[x.ref_id]}</div>}
@@ -362,7 +380,9 @@ function PanelAgente({ a, movil, usuario, ultimaAct, onCerrar, onCambio }) {
 }
 
 // Chat directo: lo que se escribe queda en agente_mensajes con el usuario. No se inventan respuestas: solo se muestran las que llegan.
-function Chat({ a, msgs, sinUsuario, onEnviado }) {
+const ESTADO_MSG = { pendiente: ' · enviado, pendiente de respuesta', respondido: ' · respondido', error: ' · sin respuesta' }
+const plural = (n, uno, varios) => `${n} ${n === 1 ? uno : varios}`
+function Chat({ a, msgs, vivo, sinUsuario, onEnviado }) {
   const [txt, setTxt] = useState(''), [enviando, setEnviando] = useState(false), [err, setErr] = useState('')
   const fin = useRef(null)
   useEffect(() => { fin.current?.scrollIntoView({ block: 'end' }) }, [msgs.length])
@@ -375,16 +395,23 @@ function Chat({ a, msgs, sinUsuario, onEnviado }) {
     setEnviando(false)
   }
   const pendiente = msgs.some(m => m.autor === 'usuario' && m.estado === 'pendiente')
+  const ultimo = [...msgs].reverse().find(m => m.autor === 'usuario'), fallo = ultimo?.estado === 'error' ? ultimo : null
   return <div className="ofp-chat">
     <div className="ofp-msgs" role="log" aria-live="polite" aria-label={`Conversación con ${a.nombre}`}>
-      {msgs.length === 0 && <div className="ofp-vacio">Escribile a {a.nombre} un pedido, una pregunta o una corrección. Queda registrado con tu usuario y lo ven Zebrano y Alfred.</div>}
+      {msgs.length === 0 && <div className="ofp-vacio">Escribile a {a.nombre} un pedido, una pregunta o una corrección ("de ahora en más…"). Te contesta acá, y lo que le enseñes lo guarda en Aprendió. Queda registrado con tu usuario y lo ven Zebrano y Alfred.</div>}
       {msgs.map(m => <div key={m.id} className={`ofp-msg ${m.autor === 'usuario' ? 'yo' : 'el'}`}>
         <div style={{ whiteSpace: 'pre-wrap' }}>{m.texto}</div>
-        <span>{m.autor === 'usuario' ? 'Vos' : a.nombre} · {fechaHora(m.created_at)}{m.autor === 'usuario' ? (m.estado === 'pendiente' ? ' · enviado, pendiente de respuesta' : ' · respondido') : m.via === 'alfred' ? ' · vía Alfred' : ''}</span>
+        {m.autor === 'agente' && (m.meta?.guardados?.length > 0 || m.meta?.propuestas?.length > 0) && <div className="ofp-hizo">
+          {m.meta.guardados?.length > 0 && <span>Guardó {plural(m.meta.guardados.length, 'cosa', 'cosas')} en Aprendió</span>}
+          {m.meta.propuestas?.length > 0 && <span>Dejó {plural(m.meta.propuestas.length, 'propuesta', 'propuestas')} en Pendiente</span>}
+        </div>}
+        <span>{m.autor === 'usuario' ? 'Vos' : `${a.nombre} · respuesta del agente`} · {fechaHora(m.created_at)}{m.autor === 'usuario' ? ESTADO_MSG[m.estado] || '' : m.via === 'alfred' ? ' · escrita por Alfred' : ''}</span>
       </div>)}
+      {pendiente && vivo && <div className="ofp-msg el ofp-escribe"><span className="ofp-puntos" aria-hidden="true"><i /><i /><i /></span>{a.nombre} está escribiendo…</div>}
       <div ref={fin} />
     </div>
-    {pendiente && <div className="ofp-aviso" role="status">Mensaje enviado, pendiente de respuesta. {a.nombre} todavía no tiene chat directo: tu mensaje quedó en su cola y Alfred lo lee. La respuesta aparece acá cuando llegue.</div>}
+    {pendiente && !vivo && <div className="ofp-aviso" role="status">Mensaje enviado, pendiente de respuesta. El servicio que hace contestar a {a.nombre} no está conectado ahora: tu mensaje quedó en su cola y la respuesta aparece acá sola cuando vuelva.</div>}
+    {fallo && !pendiente && <div className="ofp-aviso error" role="alert">No pude responder{fallo.error ? ` (${fallo.error})` : ''}. Tu mensaje quedó registrado; volvé a escribirlo en un rato.</div>}
     {err && <div role="alert" style={{ fontSize: 12.5, color: 'var(--z-error)' }}>{err}</div>}
     <form onSubmit={enviar} className="ofp-form">
       <textarea value={txt} onChange={e => setTxt(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) enviar(e) }} rows={2} maxLength={4000}
@@ -421,6 +448,17 @@ const CSS_PANEL = `
 .ofp-msg.yo{align-self:flex-end;background:rgb(var(--z-primary-c));color:rgb(var(--z-on-primary-c));border-bottom-right-radius:4px}
 .ofp-msg.el{align-self:flex-start;background:var(--z-bg-2);border:1px solid var(--z-border);border-bottom-left-radius:4px}
 .ofp-aviso{font-size:12.5px;padding:8px 10px;border-radius:10px;background:rgb(242 176 30 / .13);color:var(--z-text-2)}
+.ofp-aviso.error{background:rgb(229 72 77 / .1);color:var(--z-error)}
+.ofp-hizo{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.ofp-hizo span{display:inline-block;font-size:11.5px;margin:0;opacity:1;padding:2px 8px;border-radius:999px;background:rgb(var(--z-primary-c) / .12);color:var(--z-text)}
+.ofp-escribe{display:flex;align-items:center;gap:8px;color:var(--z-text-2)}
+.ofp-puntos{display:inline-flex!important;gap:3px;margin:0!important;opacity:1!important}
+.ofp-puntos i{width:6px;height:6px;border-radius:3px;background:currentColor;animation:ofpPunto 1.2s infinite ease-in-out}
+.ofp-puntos i:nth-child(2){animation-delay:.15s}.ofp-puntos i:nth-child(3){animation-delay:.3s}
+.ofp-mem{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.ofp-mem li{border:1px solid var(--z-border);border-radius:10px;padding:9px 10px;display:flex;gap:10px;align-items:flex-start}
+.ofp-mem li.off{opacity:.6}
+.ofp-mem .btn{min-height:44px;flex-shrink:0}
 .ofp-form{display:flex;gap:8px;align-items:flex-end}
 .ofp-form textarea{flex:1;resize:none;font-size:14px;min-height:44px}
 .ofp-form .btn{min-height:44px}
@@ -429,8 +467,40 @@ const CSS_PANEL = `
 @keyframes ofpHoja{from{transform:translateY(100%)}}
 @keyframes ofpHojaSale{to{transform:translateY(100%)}}
 @keyframes ofpFade{from{opacity:0}}
-@media (prefers-reduced-motion: reduce){.ofp,.ofp-fondo{animation:none!important}}
+@keyframes ofpPunto{0%,80%,100%{opacity:.25;transform:translateY(0)}40%{opacity:1;transform:translateY(-3px)}}
+@media (prefers-reduced-motion: reduce){.ofp,.ofp-fondo,.ofp-puntos i{animation:none!important}}
 `
+
+// Lo que aprendió: instrucciones del chat, propuestas aprobadas y aprendizajes del repaso diario. Entra en el contexto del agente mientras esté vigente.
+const TIPO_MEM = { instruccion: 'Instrucción', preferencia: 'Preferencia', aprendizaje: 'Aprendizaje', error_corregido: 'Error corregido' }
+const ORIGEN_MEM = { mensaje: 'en el chat', propuesta: 'propuesta aprobada', repaso: 'repaso diario' }
+function Aprendio({ a, memoria, ensena, onCambio }) {
+  const [ocupado, setOcupado] = useState(0), [err, setErr] = useState('')
+  async function cambiar(m) {
+    setOcupado(m.id); setErr('')
+    const { error } = await supabase.rpc('oficina_memoria_vigente', { p_id: m.id, p_vigente: !m.vigente })
+    if (error) setErr('No se pudo: ' + error.message); else await onCambio()
+    setOcupado(0)
+  }
+  if (!memoria) return <div style={{ fontSize: 13 }}>Cargando…</div>
+  const vigentes = memoria.filter(m => m.vigente).length
+  return <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+    <div style={{ fontSize: 13, color: 'var(--z-text-2)' }}>Lo que {a.nombre} aplica en cada respuesta y en su repaso diario · {vigentes} vigente{vigentes === 1 ? '' : 's'}.{!ensena && ' Solo admin, gestión o ventas lo desactivan.'}</div>
+    {err && <div role="alert" style={{ fontSize: 12.5, color: 'var(--z-error)' }}>{err}</div>}
+    {memoria.length === 0 ? <div className="ofp-vacio">Todavía no aprendió nada. Enseñale en el chat ("de ahora en más…") o aprobá una de sus propuestas.</div>
+      : <ul className="ofp-mem">{memoria.map(m => <li key={m.id} className={m.vigente ? '' : 'off'}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+              <span className={`badge badge-${m.tipo === 'instruccion' ? 'primary' : m.tipo === 'error_corregido' ? 'warning' : ''}`}>{TIPO_MEM[m.tipo]}</span>
+              {!m.vigente && <span className="badge">Desactivado</span>}
+            </div>
+            <div style={{ fontSize: 13.5, marginTop: 4 }}>{m.texto}</div>
+            <div style={{ fontSize: 11.5, color: 'var(--z-text-3)', marginTop: 3 }}>{m.usuario_nombre ? `De ${m.usuario_nombre}` : 'Lo sacó él'} · {ORIGEN_MEM[m.origen]} · <time dateTime={m.created_at}>{fechaHora(m.created_at)}</time></div>
+          </div>
+          {ensena && <button type="button" className="btn btn-ghost btn-sm" disabled={ocupado === m.id} onClick={() => cambiar(m)} aria-label={`${m.vigente ? 'Desactivar' : 'Reactivar'}: ${m.texto}`}>{m.vigente ? 'Desactivar' : 'Reactivar'}</button>}
+        </li>)}</ul>}
+  </div>
+}
 
 function Propuesta({ p, onListo }) {
   const textoBase = p.accion?.texto || ''
@@ -446,12 +516,13 @@ function Propuesta({ p, onListo }) {
     setOcupado(false)
   }
   return <div style={{ border: '1px solid var(--z-border)', borderRadius: 10, padding: 10, fontSize: 13 }}>
+    {p.tipo === 'mejora_agente' && <span className="badge badge-primary" style={{ marginBottom: 4 }}>Propuesta del agente</span>}
     <div style={{ display: 'flex', gap: 6 }}><strong style={{ flex: 1 }}>{p.titulo || p.tipo}</strong>{p.prioridad === 'alta' && <span className="badge badge-warning">alta</span>}</div>
     {p.descripcion && <div style={{ color: 'var(--z-text-2)', marginTop: 4 }}>{p.descripcion}</div>}
     {p.estado === 'enviada' && <div style={{ fontSize: 11.5, color: 'var(--z-text-3)', marginTop: 4 }}>También está en la cola de Alfred.</div>}
     {textoBase && <>
-      <button className="btn btn-quiet btn-sm" style={{ padding: 0, marginTop: 4 }} onClick={() => setAbierta(x => !x)}>{abierta ? 'Ocultar texto' : 'Ver y corregir el texto'}</button>
-      {abierta && <textarea value={texto} onChange={e => setTexto(e.target.value)} rows={6} style={{ width: '100%', marginTop: 6, fontSize: 13 }} aria-label="Texto a enviar" />}
+      <button className="btn btn-quiet btn-sm" style={{ padding: 0, marginTop: 4 }} onClick={() => setAbierta(x => !x)}>{abierta ? 'Ocultar texto' : p.tipo === 'mejora_agente' ? 'Ver y corregir lo que va a aplicar' : 'Ver y corregir el texto'}</button>
+      {abierta && <textarea value={texto} onChange={e => setTexto(e.target.value)} rows={6} style={{ width: '100%', marginTop: 6, fontSize: 13 }} aria-label={p.tipo === 'mejora_agente' ? 'Lo que el agente va a aplicar' : 'Texto a enviar'} />}
     </>}
     <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap', alignItems: 'center' }}>
       <button className="btn btn-primary btn-sm" disabled={ocupado} onClick={() => resolver('aprobar')}>{texto !== textoBase ? 'Aprobar con la corrección' : 'Aprobar'}</button>

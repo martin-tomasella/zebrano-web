@@ -232,6 +232,7 @@ begin
 end $$;
 drop trigger if exists propuesta_memoria_au on public.agente_propuestas;
 create trigger propuesta_memoria_au after update of estado on public.agente_propuestas for each row execute function public.tg_propuesta_memoria();
+revoke all on function public.tg_propuesta_memoria() from public, anon, authenticated;
 
 -- ── down (revertir) ────────────────────────────────────────────────────────
 -- drop trigger if exists propuesta_memoria_au on public.agente_propuestas; drop function if exists public.tg_propuesta_memoria();

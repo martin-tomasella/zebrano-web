@@ -98,7 +98,8 @@ function enRuta(r, d) {
 const orientar = f => { const [vx, vy] = rot([0, -1], f); return { atras: vx + vy < -0.01, espejo: vx - vy < -0.01 } }
 const bisecar = (D, d) => { let a = 0, b = D.length; while (a < b) { const m = (a + b) >> 1; if (D[m] <= d) a = m + 1; else b = m } return a }
 
-export default function OficinaPlano({ datos, vista, seguir, onSelect, alto }) {
+// resaltar: Set de slugs a destacar (el resto se atenúa) o null; elegido: el agente con el panel abierto (anillo, sin moverlo).
+function OficinaPlano({ datos, vista, seguir, onSelect, alto, resaltar, elegido }) {
   const agentes = useMemo(() => datos?.agentes || [], [datos])
   const plan = useMemo(() => armar(agentes), [agentes])
   const pases = useMemo(() => (datos?.pases || []).slice(0, 3).map((ps, k) => {
@@ -234,6 +235,7 @@ export default function OficinaPlano({ datos, vista, seguir, onSelect, alto }) {
   // En celular la escena se desplaza de costado: arranca centrada.
   const centrar = el => { if (el && !el.dataset.centrado) { el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2; el.dataset.centrado = '1' } }
   const elegir = slug => onSelect?.(slug)
+  const marca = slug => (resaltar && !resaltar.has(slug) ? ' ofi-tenue' : '') + (elegido === slug ? ' ofi-elegido' : '')
   const tecla = slug => ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); elegir(slug) } }
 
   // Personas intercaladas entre los muebles según su profundidad actual.
@@ -244,7 +246,7 @@ export default function OficinaPlano({ datos, vista, seguir, onSelect, alto }) {
     const idx = e?.idx ?? bisecar(muebles.D, A.x + A.y)
     const lugar = plan.destino[a.slug].key[0]
     grupos[idx].push(<g key={'p-' + a.slug} ref={el => { refs.current.cuerpo[a.slug] = el }}
-      className={`ofi-p ofi-${MODO[a.estado] || 'libre'}${lugar === 's' ? ' ofi-sala' : lugar === 'l' ? ' ofi-living' : ''}`}
+      className={`ofi-p ofi-${MODO[a.estado] || 'libre'}${lugar === 's' ? ' ofi-sala' : lugar === 'l' ? ' ofi-living' : ''}${marca(a.slug)}`}
       role="button" tabIndex={0} aria-label={`${a.nombre}, ${a.puesto || ''}: ${TXT[a.estado] || a.estado}${a.pendientes ? `, ${a.pendientes} por aprobar` : ''}`}
       onClick={() => elegir(a.slug)} onKeyDown={tecla(a.slug)}>
       <title>{`${a.nombre} · ${TXT[a.estado] || a.estado}`}</title>
@@ -271,7 +273,7 @@ export default function OficinaPlano({ datos, vista, seguir, onSelect, alto }) {
       {TODOS.map((s, i) => { const o = plan.ocupa.get(s); if (!o) return null; return <Numero key={i} p={lugarNumero(s)} n={o.numero} /> })}
       <Numero p={P(MESA[0], MESA[1], 60)} n={plan.n + 1} />
       <Numero p={P(RATONA[0], RATONA[1], 28)} n={plan.n + 2} />
-      {plan.ordenados.map(a => <g key={a.slug} ref={el => { refs.current.tag[a.slug] = el }} className={`ofi-p ofi-${MODO[a.estado] || 'libre'}`} onClick={() => elegir(a.slug)} aria-hidden="true">
+      {plan.ordenados.map(a => <g key={a.slug} ref={el => { refs.current.tag[a.slug] = el }} className={`ofi-p ofi-${MODO[a.estado] || 'libre'}${marca(a.slug)}`} onClick={() => elegir(a.slug)} aria-hidden="true">
         <Cartel nombre={a.nombre} punto={COLOR_ESTADO[a.estado]} badge={a.pendientes || 0} />
       </g>)}
     </g>
@@ -295,6 +297,7 @@ const Persona = memo(function Persona({ h, acento, carpeta }) {
     <ellipse cx="2" rx="15" ry="6.5" fill="rgb(70 50 30 / .18)" />
     <ellipse className="ofi-ind ofi-ind-e ofi-pulso" rx="22" ry="11" fill="none" stroke="#f2b01e" strokeWidth="3" />
     <ellipse className="ofi-ind ofi-ind-t ofi-pulso" rx="22" ry="11" fill="none" stroke="#e5484d" strokeWidth="3" />
+    <ellipse className="ofi-ind-s" rx="27" ry="13.5" fill="rgb(13 118 101 / .14)" stroke="#0d7665" strokeWidth="3.5" />
     <Vista frente {...v} />
     <Vista {...v} />
   </g>
@@ -654,6 +657,9 @@ const CSS = `
 .ofi .ofi-p{cursor:pointer;outline:none}
 .ofi .ofi-p:focus-visible .pill{stroke:#2f6fed;stroke-width:2.5}
 .ofi .ofi-ind,.ofi .ofi-puntos,.ofi .ofi-alerta{display:none}
+.ofi .ofi-ind-s{display:none}.ofi .ofi-elegido .ofi-ind-s{display:inline}
+.ofi .ofi-p{transition:opacity .3s}.ofi .ofi-tenue{opacity:.25}
+.ofi .ofi-elegido .pill{stroke:#0d7665;stroke-width:2.5}
 .ofi .ofi-espera .ofi-ind-e,.ofi .ofi-trabado .ofi-ind-t,.ofi .ofi-tipea .ofi-puntos,.ofi .ofi-trabado .ofi-alerta{display:inline}
 .ofi .ofi-camina .ofi-ind,.ofi .ofi-camina .ofi-puntos,.ofi .ofi-camina .ofi-alerta{display:none}
 .ofi .ofi-atras .vf,.ofi .ofi-p:not(.ofi-atras) .vb{display:none}
@@ -708,3 +714,4 @@ const CSS = `
 @keyframes ofiPunto{0%,100%{opacity:.25}50%{opacity:1}}
 @media (prefers-reduced-motion: reduce){.ofi *{animation:none!important;transition:none!important}}
 `
+export default memo(OficinaPlano)

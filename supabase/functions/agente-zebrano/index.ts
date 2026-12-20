@@ -3,6 +3,8 @@
 // Interno (misma clave): POST /ciclo — revisa la base, manda propuestas a Alfred y el informe de los viernes.
 // Oficina (14/11/2026): POST /oficina/resolver con el JWT de un empleado (admin, gestión o ventas). Aprobar en la Oficina ejecuta
 // lo mismo que /alfred/ejecutar y le avisa a Alfred; lo ya resuelto en un lado no se ejecuta dos veces en el otro.
+// Mensajes directos (20/12/2026): lo que un usuario le escribe a un agente desde la Oficina queda en agente_mensajes.
+// Alfred los lee con GET /alfred/mensajes y contesta con POST /alfred/responder { mensaje_id, texto } (la respuesta aparece en el chat).
 // Nada sale hacia terceros sin un /alfred/ejecutar o una aprobación en la Oficina. Modelo: llm-gateway (gratis) si está configurado; si no, respuestas armadas con datos.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
@@ -271,6 +273,22 @@ Deno.serve(async (req) => {
       return json({ ok: true, resultado });
     }
 
+    if (path === "/alfred/mensajes" && req.method === "GET") {
+      const { data } = await sb.from("agente_mensajes").select("id,agente,usuario_nombre,texto,created_at").eq("autor", "usuario").eq("estado", "pendiente").order("created_at").limit(50);
+      return json({ mensajes: data || [] });
+    }
+
+    if (path === "/alfred/responder" && req.method === "POST") {
+      const texto = String(body.texto || "").trim().slice(0, 4000);
+      const { data: m } = await sb.from("agente_mensajes").select("*").eq("id", Number(body.mensaje_id) || 0).eq("autor", "usuario").maybeSingle();
+      if (!m || !texto) return json({ error: "Faltan mensaje_id válido o texto" }, 400);
+      const { data: r } = await sb.from("agente_mensajes").insert({ agente: m.agente, usuario: m.usuario, usuario_nombre: m.usuario_nombre, autor: "agente", texto, estado: "respondido", respuesta_a: m.id, via: "alfred" }).select("id").single();
+      await sb.from("agente_mensajes").update({ estado: "respondido", respondido_at: new Date().toISOString() }).eq("id", m.id);
+      await sb.from("agentes_actividad").insert({ agente: m.agente, estado: "hecho", tarea: `Respondió a ${m.usuario_nombre || "un usuario"}: ${texto}`.slice(0, 200), ref_tipo: "mensaje", ref_id: String(r?.id ?? m.id), usuario: m.usuario });
+      await log("mensaje_respuesta", { mensaje: m.id });
+      return json({ ok: true, id: r?.id });
+    }
+
     if (path === "/ciclo" && req.method === "POST") {
       const e = await estado();
       const out: any[] = [];
@@ -358,7 +376,7 @@ Deno.serve(async (req) => {
       if (body.reset) await sb.from("agente_propuestas").delete().eq("origen", "zebrano:prueba:1");
       return json(await proponer({ origen: "zebrano:prueba:1", tipo: "idea", titulo: "Prueba de conexión del agente Zebrano", descripcion: "Aprobala para cerrar la prueba de punta a punta.", prioridad: "baja", meta: "Conexión con Alfred", accion: {} }, key));
     }
-    return json({ error: "Ruta no encontrada", rutas: ["/alfred/estado", "/alfred/consulta", "/alfred/encargo", "/alfred/ejecutar", "/ciclo"] }, 404);
+    return json({ error: "Ruta no encontrada", rutas: ["/alfred/estado", "/alfred/consulta", "/alfred/encargo", "/alfred/ejecutar", "/alfred/mensajes", "/alfred/responder", "/ciclo"] }, 404);
   } catch (e) {
     await log("error", { path, error: (e as Error).message });
     return json({ error: (e as Error).message }, 500);

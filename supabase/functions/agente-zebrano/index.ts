@@ -49,9 +49,12 @@ async function proponer(p: any, key: string) {
   if (!ya) await sb.from("agente_propuestas").insert({ ...p, accion: p.accion || {} });
   return await enviar(p, key);
 }
+const TIPOS_ALFRED = ["publicar_rrss", "responder_consulta", "contactar_lead", "enviar_cotizacion", "agendar", "tarea_interna", "idea"];
 async function enviar(p: any, key: string) {
   try {
     const { meta, ...envio } = p;
+    // Alfred acepta solo sus tipos: los propios de Zebrano (cambio_precio) viajan como tarea_interna; al aprobar manda el tipo guardado acá.
+    if (!TIPOS_ALFRED.includes(envio.tipo)) envio.tipo = "tarea_interna";
     const r = await alfred("propuesta", { ...envio, descripcion: `${p.descripcion || ""}${meta ? ` · Meta: ${meta}` : ""}` }, key);
     const aid = r?.id ?? r?.propuesta_id ?? r?.propuesta?.id ?? r?.data?.id;
     await log("alfred_propuesta_resp", { origen: p.origen, r });

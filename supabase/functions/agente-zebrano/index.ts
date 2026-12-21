@@ -382,7 +382,9 @@ Deno.serve(async (req) => {
         }, key));
       }
       // 3) Lunes: calendario de 3 publicaciones de productos estándar (lun/mié/vie 19 h)
-      if (new Date().getUTCDay() === 1) {
+      //    El sorteo es al azar: si el ciclo corre dos veces el mismo lunes no se arma otra tanda (orden #22).
+      const { count: yaPosts } = await sb.from("agente_propuestas").select("id", { count: "exact", head: true }).like("origen", `zebrano:post:${dia}:%`);
+      if (new Date().getUTCDay() === 1 && (yaPosts || 0) < 3) {
         const { data: prods } = await sb.from("productos_estandar_precios").select("*");
         const semana = dia;
         const elegidos = (prods || []).sort(() => Math.random() - 0.5).slice(0, 3);

@@ -4,6 +4,8 @@ import { supabase } from '../lib/supabase'
 import { useAuth } from '../hooks/useAuth'
 import { Layout, Topbar, PageContent, Icon } from '../components/Layout'
 import { Badge, Avatar, EmptyState } from '../components/ui'
+import AvisosCobro from '../components/AvisosCobro'
+import EmbudoCotizaciones, { NegocioResumen } from '../components/EmbudoCotizaciones'
 
 // Etapas del flujo de un proyecto, en orden. `desde` = fecha en que entró a la etapa.
 const ETAPAS = [
@@ -157,6 +159,8 @@ export default function Dashboard() {
       />
       <PageContent>
         <div className="grid grid-cols-1 gap-5">
+          {/* ── Avisos de seña y cobro (orden #22) ── */}
+          <AvisosCobro />
           {/* ── Pipeline ── */}
           <Pipeline etapas={m.porEtapa} activa={etapa} onSelect={e => e.link ? navigate(e.link) : setEtapa(x => x === e.id ? null : e.id)} loading={loading} />
 
@@ -171,6 +175,10 @@ export default function Dashboard() {
             <Kpi loading={loading} icon="timer" label="De cotizado a seña" value={m.ciclo == null ? '—' : `${Math.round(m.ciclo)} días`}
               foot={`${m.nuevosProspectos} prospecto${m.nuevosProspectos === 1 ? '' : 's'} nuevo${m.nuevosProspectos === 1 ? '' : 's'} ${periodoTxt}`} />
           </div>
+
+          {/* ── Negocio y embudo de cotizaciones (orden #22) ── */}
+          <NegocioResumen />
+          <EmbudoCotizaciones />
 
           {/* ── Proyectos + Atención ── */}
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">

@@ -7,6 +7,7 @@ import { authFetch as fetch } from '../lib/authFetch'
 import { Layout, Topbar, PageContent } from '../components/Layout'
 import { AREAS, COLOR_ESTADO, ETAPAS } from '../lib/oficina'
 import OficinaPlano from '../components/OficinaPlano'
+import AvisosCobro from '../components/AvisosCobro'
 
 // Oficina virtual (14/11/2026): el equipo de agentes de Zebrano trabajando, con su bandeja.
 // Lo que se aprueba acá se ejecuta igual que si se aprobara en Alfred, y Alfred queda avisado.
@@ -79,6 +80,7 @@ export default function Oficina() {
       } />
       <PageContent>
       {error && <div className="z-glass" style={{ padding: 12, color: 'var(--z-error)', marginBottom: 12 }}>No pude cargar la oficina: {error}</div>}
+      <AvisosCobro className="z-glass" style={{ marginBottom: 12 }} />
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 10, marginBottom: 14 }}>
         <Kpi label="Por aprobar" valor={tb.por_aprobar} color="var(--z-warning)" />
@@ -599,7 +601,7 @@ function Propuesta({ p, onListo }) {
     setOcupado(false)
   }
   return <div style={{ border: '1px solid var(--z-border)', borderRadius: 10, padding: 10, fontSize: 13 }}>
-    {p.tipo === 'mejora_agente' && <span className="badge badge-primary" style={{ marginBottom: 4 }}>Propuesta del agente</span>}
+    {(p.tipo === 'mejora_agente' || p.tipo === 'cambio_precio' || p.accion?.embudo) && <span className="badge badge-primary" style={{ marginBottom: 4 }}>Propuesta del agente</span>}
     <div style={{ display: 'flex', gap: 6 }}><strong style={{ flex: 1 }}>{p.titulo || p.tipo}</strong>{p.prioridad === 'alta' && <span className="badge badge-warning">alta</span>}</div>
     {p.descripcion && <div style={{ color: 'var(--z-text-2)', marginTop: 4 }}>{p.descripcion}</div>}
     {p.estado === 'enviada' && <div style={{ fontSize: 11.5, color: 'var(--z-text-3)', marginTop: 4 }}>También está en la cola de Alfred.</div>}

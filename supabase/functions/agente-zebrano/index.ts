@@ -9,6 +9,8 @@
 // el trabajador de alfred-core lo pasa al ejecutor de Claude y devuelve POST /alfred/responder { mensaje_id, salida } o { repaso, salida }
 // (o { ..., error } si no pudo). Lo aprendido queda en agente_memoria; GET /alfred/memoria lo deja leer a Alfred con usuario y hora.
 // Imágenes (orden #21): si la charla trae una imagen sin contestar, el prompt termina con los curl (enlace firmado, 15 min) para bajarla y verla.
+// Embudo y precios (orden #22): el ciclo corre embudo_programar() (seguimientos de 2, 5 y 10 días armados en la base) y pasa a Alfred las
+// propuestas nuevas de embudo y de cambio de precio. Aprobar un seguimiento no lo envía (no hay WhatsApp conectado); aprobar un precio lo aplica (trigger).
 // Nada sale hacia terceros sin un /alfred/ejecutar o una aprobación en la Oficina. Modelo: llm-gateway (gratis) si está configurado; si no, respuestas armadas con datos.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
@@ -45,6 +47,9 @@ async function proponer(p: any, key: string) {
   const { data: ya } = await sb.from("agente_propuestas").select("id,estado").eq("origen", p.origen).maybeSingle();
   if (ya && ya.estado !== "error_envio") return { repetida: true };
   if (!ya) await sb.from("agente_propuestas").insert({ ...p, accion: p.accion || {} });
+  return await enviar(p, key);
+}
+async function enviar(p: any, key: string) {
   try {
     const { meta, ...envio } = p;
     const r = await alfred("propuesta", { ...envio, descripcion: `${p.descripcion || ""}${meta ? ` · Meta: ${meta}` : ""}` }, key);
@@ -170,6 +175,13 @@ async function ejecutarPropuesta(p: any, texto_final: string, accion?: any): Pro
       await sb.from("prosp_empresas").update({ estado: "contactada" }).eq("id", m.empresa_id);
       resultado = envio.ok ? `Mail enviado a ${m.para}.` : `Aprobado y registrado en el CRM. No se envió: ${envio.motivo}. Mandalo a mano a ${m.para}.`;
     }
+  } else if (p?.accion?.embudo) {
+    // Seguimiento del embudo (orden #22): aprobado no es enviado. Sin WhatsApp Business conectado, Martín lo manda a mano.
+    const pid = p.accion.prospecto_id;
+    if (pid) await sb.from("prospecto_conversaciones").insert({ prospecto_id: pid, canal: "whatsapp", direccion: "saliente", contenido: texto_final, tipo: "texto", enviado_por: null });
+    resultado = `Seguimiento del día ${p.accion.paso} aprobado. WhatsApp Business no está conectado: mandalo a mano${p.accion.telefono ? " al " + p.accion.telefono : " (no hay teléfono cargado)"}.`;
+  } else if (tipo === "cambio_precio") {
+    resultado = "Precios aplicados en la lista del cotizador por plantillas.";
   } else if (tipo === "contactar_lead" || tipo === "enviar_cotizacion" || tipo === "responder_consulta") {
     // Sin WhatsApp/mail conectados todavía: queda registrado en la conversación del prospecto, listo para enviar.
     const pid = p?.accion?.prospecto_id;
@@ -347,17 +359,15 @@ Deno.serve(async (req) => {
       const e = await estado();
       const out: any[] = [];
       const dia = new Date().toISOString().slice(0, 10);
-      // 1) Seguimiento de cada cotización sin respuesta
-      for (const p of e._quietos) {
-        const nombre = `${p.nombre || ""}`.trim() || "¿cómo estás?";
-        const texto = `Hola ${nombre}, ¿cómo estás? Te escribo de Zebrano por el presupuesto de ${p.tipo_trabajo || "tu mueble"}. ¿Pudiste verlo? Si querés ajustamos medidas, materiales o terminaciones para que cierre mejor. El presupuesto tiene validez de 14 días; si pasó, te lo actualizamos sin compromiso.`;
-        out.push(await proponer({
-          origen: `zebrano:seguimiento:${p.id}:${dia.slice(0, 7)}`, tipo: "contactar_lead", prioridad: "alta",
-          titulo: `Seguimiento a ${nombre}: cotización sin respuesta`,
-          descripcion: `Cotizado y sin contacto hace más de 7 días${p.presupuesto_estimado ? ` (${$(p.presupuesto_estimado)})` : ""}.`,
-          meta: "Tasa de cierre y cotizaciones sin respuesta",
-          accion: { canal: "whatsapp", telefono: p.telefono, texto, prospecto_id: p.id },
-        }, key));
+      // 1) Embudo (orden #22): la base arma los seguimientos de 2, 5 y 10 días (embudo_programar) y acá se pasan a Alfred
+      //    junto con los cambios de precio pedidos desde el cotizador. Reemplaza al seguimiento mensual de 7 días.
+      const { data: armados, error: errEmbudo } = await sb.rpc("embudo_programar");
+      out.push({ embudo: errEmbudo ? { error: errEmbudo.message } : { armados } });
+      const { data: nuevas } = await sb.from("agente_propuestas").select("*").in("estado", ["nueva", "error_envio"])
+        .or("origen.like.zebrano:embudo:*,origen.like.zebrano:precio:*").order("created_at").limit(30);
+      for (const p of nuevas || []) {
+        const { id: _i, estado: _e, alfred_id: _a, error: _r, texto_final: _t, resultado: _s, created_at: _c, enviada_at: _n, ejecutada_at: _x, aprobado_via: _v, resuelta_por: _q, agente: _g, ...envio } = p;
+        out.push(await enviar(envio, key));
       }
       // 2) Proyectos con entrega vencida
       for (const p of e._atrasados) {

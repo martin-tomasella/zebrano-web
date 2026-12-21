@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { supabase } from '../lib/supabase';
 import { Layout, Topbar, PageContent, Icon } from '../components/Layout';
 import { Badge, Spinner, EmptyState } from '../components/ui';
+import { Plantillas, ListaPrecios } from '../components/CotizarPlantillas';
 
 const $ = n => n == null ? '—' : '$' + Math.round(n).toLocaleString('es-AR');
 const ETAPAS = [['corte', 'Corte'], ['canteado', 'Canteado'], ['armado', 'Armado'], ['terminacion', 'Laqueado / lustre'], ['instalacion', 'Instalación']];
@@ -17,10 +18,12 @@ export default function CotizadorModular() {
       <Topbar title="Cotizar por módulos" subtitle="Metros lineales → material, mano de obra, horas por etapa y fecha de entrega" />
       <PageContent>
         <div className="z-seg mb-5" role="group" aria-label="Sección">
-          {[['cotizar', 'Cotizar'], ['plan', 'Plan de taller'], ['tipos', 'Tipos de módulo'], ['param', 'Parámetros']].map(([k, l]) =>
+          {[['cotizar', 'Cotizar'], ['plantillas', 'Plantillas'], ['precios', 'Lista de precios'], ['plan', 'Plan de taller'], ['tipos', 'Tipos de módulo'], ['param', 'Parámetros']].map(([k, l]) =>
             <button key={k} aria-pressed={tab === k} onClick={() => setTab(k)}>{l}</button>)}
         </div>
         {tab === 'cotizar' && <Cotizar tipos={tipos} />}
+        {tab === 'plantillas' && <Plantillas />}
+        {tab === 'precios' && <ListaPrecios />}
         {tab === 'plan' && <Plan />}
         {tab === 'tipos' && <Tipos tipos={tipos} setTipos={setTipos} />}
         {tab === 'param' && <Parametros />}

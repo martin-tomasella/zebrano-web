@@ -81,7 +81,7 @@ grant execute on function public.embudo_set_probabilidad(text, uuid, int) to aut
 -- queda en el tablero como "Frío" para que Martín decida. Lo llama el ciclo diario de agente-zebrano.
 create or replace function public.embudo_programar()
 returns int language plpgsql security definer set search_path = public as $$
-declare r record; n int := 0; paso int; nom text; trab text; txt text;
+declare r record; n int := 0; paso int; nom text; trab text; de_trab text; txt text;
 begin
   for r in select * from embudo_cotizaciones e where not e.historico and e.dias between 2 and 30 and e.seg_pendientes = 0 loop
     paso := case when r.dias >= 10 then 10 when r.dias >= 5 then 5 else 2 end;
@@ -90,12 +90,13 @@ begin
     trab := case r.tipo_trabajo when 'cocina' then 'la cocina' when 'dormitorio' then 'el mueble del dormitorio' when 'living' then 'el mueble del living'
               when 'home_office' then 'el escritorio' when 'bano' then 'el mueble del baño' when 'vestidor' then 'el vestidor' when 'placard' then 'el placard'
               else 'tu mueble' end;
+    de_trab := case when trab like 'el %' then 'del ' || substr(trab, 4) else 'de ' || trab end;
     txt := 'Hola' || case when nom <> '' then ' ' || nom else '' end || ', ' || case
-      when r.estado = 'prospecto' and paso = 2 then '¿cómo va? Soy Martín, de Zebrano. Para pasarte el presupuesto de ' || trab || ' me faltan las medidas y, si podés, una foto del lugar. Mandámelas por acá y te lo armo.'
-      when r.estado = 'prospecto' and paso = 5 then '¿seguís con la idea de ' || trab || '? Si te resulta más fácil, coordinamos una visita para medir y lo charlamos ahí.'
+      when r.estado = 'prospecto' and paso = 2 then '¿cómo va? Soy Martín, de Zebrano. Para pasarte el presupuesto ' || de_trab || ' me faltan las medidas y, si podés, una foto del lugar. Mandámelas por acá y te lo armo.'
+      when r.estado = 'prospecto' and paso = 5 then '¿seguís con la idea ' || de_trab || '? Si te resulta más fácil, coordinamos una visita para medir y lo charlamos ahí.'
       when r.estado = 'prospecto' then 'te escribo por ' || trab || '. Si lo dejaste para más adelante no hay drama: avisame y lo retomamos cuando quieras.'
-      when paso = 2 then '¿cómo va? Soy Martín, de Zebrano. ¿Pudiste ver el presupuesto de ' || trab || '? Si hay algo que no cierra o querés cambiar algo, decime y lo ajustamos.'
-      when paso = 5 then 'vuelvo por el presupuesto de ' || trab || '. Si el número quedó alto, contame cuánto tenías pensado invertir y vemos qué tocar: material, herrajes o hacerlo por etapas.'
+      when paso = 2 then '¿cómo va? Soy Martín, de Zebrano. ¿Pudiste ver el presupuesto ' || de_trab || '? Si hay algo que no cierra o querés cambiar algo, decime y lo ajustamos.'
+      when paso = 5 then 'vuelvo por el presupuesto ' || de_trab || '. Si el número quedó alto, contame cuánto tenías pensado invertir y vemos qué tocar: material, herrajes o hacerlo por etapas.'
       else '¿seguís con ' || trab || ' en carpeta? Si lo resolviste por otro lado, avisame y no te molesto más. Si sigue en pie, lo retomamos cuando quieras y te actualizo el presupuesto si hace falta.' end;
     insert into agente_propuestas (origen, agente, tipo, titulo, descripcion, prioridad, meta, estado, accion)
     values ('zebrano:embudo:' || r.ref_tipo || ':' || r.ref_id || ':d' || paso, 'cedro', 'contactar_lead',
@@ -206,7 +207,7 @@ begin
   if coalesce(p_monto, 0) <= 0 then raise exception 'Monto inválido'; end if;
   if cid is null then
     if nullif(btrim(p_cliente_nombre), '') is null then raise exception 'Falta el cliente'; end if;
-    insert into clientes (nombre, telefono, origen_lead) values (btrim(p_cliente_nombre), nullif(btrim(p_telefono), ''), 'cotizador_plantillas') returning id into cid;
+    insert into clientes (nombre, telefono, origen_lead) values (btrim(p_cliente_nombre), nullif(btrim(p_telefono), ''), 'otro') returning id into cid;
   end if;
   insert into proyectos (cliente_id, nombre, tipo_trabajo, estado, fecha_creacion, fecha_cotizado, valor_estimado, notas_internas, origen_cotizacion, validez_hasta)
   values (cid, left(coalesce(nullif(btrim(p_nombre), ''), 'Cotización por plantillas'), 200),

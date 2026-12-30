@@ -7,7 +7,8 @@
 - **Drive**: Compras avisa si hay facturas sin copia y permite reconectar Google; Guatambú lo muestra en la Oficina.
 - `zebrano-cotizador-prueba` vuelve a 410.
 - **Guardado**: si una escritura falla, aparece un aviso que queda hasta cerrarlo. Cotizar por módulos guarda lo nuevo antes de quitar lo anterior.
-- Si el respaldo horario se atrasa más de 2 horas, Zebrano lo muestra en la Oficina.
+- **Copia fuera de Supabase**: una vez por día, datos (sin claves internas) y archivos van a la rama `respaldo` del repo privado `zebrano`.
+- Si un respaldo se atrasa (horario, 2 h; externo, 26 h), Zebrano lo muestra en la Oficina.
 - Borrado el esquema `respaldo_20261021` (la base pasó de 166 a 33 MB). El log de cron guarda 14 días.
 
 ## 21/12/2026 — Mejoras comerciales (orden #22)

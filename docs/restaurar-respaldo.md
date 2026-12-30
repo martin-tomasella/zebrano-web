@@ -25,3 +25,12 @@ alter table public.ordenes_trabajo disable trigger user;
 alter table public.ordenes_trabajo enable trigger user;
 commit;
 ```
+
+## Copia fuera de Supabase
+
+Todos los días a las 00:37, `respaldo-datos` sube a la rama `respaldo` del repo privado `martin-tomasella/zebrano`:
+
+- `datos/AAAA-MM-DD.json.gz`: el mismo formato del respaldo horario, sin las claves internas de `zebrano_contexto` (n8n, Alfred, proxy).
+- `archivos/<bucket>/<ruta>`: facturas, documentos, planos y renders. Nunca borra: un archivo eliminado en Supabase sigue ahí, y los reemplazados quedan en el historial.
+
+Si el repo deja de ser privado, o si aparece algo con forma de clave en los datos, la copia se frena y Zebrano lo avisa en la Oficina. Recuperar un archivo: descargarlo de esa rama y volver a subirlo al mismo bucket y ruta.

@@ -16,4 +16,12 @@ insert into public.clientes select * from public.clientes_recuperada on conflict
 drop table public.clientes_recuperada;
 ```
 
-Las tablas con triggers (cotizaciones, OT, prospectos) pueden disparar avisos a los agentes al reinsertar: hacerlo dentro de una transacción con `set local session_replication_role = replica;`.
+Las tablas con triggers (cotizaciones, OT, prospectos) pueden avisar a los agentes al reinsertar. Hacerlo en una transacción con los triggers apagados (Supabase no permite `session_replication_role`):
+
+```sql
+begin;
+alter table public.ordenes_trabajo disable trigger user;
+-- insert ...
+alter table public.ordenes_trabajo enable trigger user;
+commit;
+```

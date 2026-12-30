@@ -4,6 +4,7 @@ import React from 'react'
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { AuthProvider, useAuth } from './hooks/useAuth'
 import { puedeAccederRuta, primeraRutaPermitida } from './lib/permisos'
+import AvisoNoGuardado  from './components/AvisoNoGuardado'
 import Login            from './pages/Login'
 import Dashboard        from './pages/Dashboard'
 import Proyectos        from './pages/Proyectos'
@@ -94,6 +95,7 @@ function AppRoutes() {
 export default function App() {
   return (
     <AuthProvider>
+      <AvisoNoGuardado />
       <BrowserRouter>
         <AppRoutes />
       </BrowserRouter>

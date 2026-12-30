@@ -69,10 +69,11 @@ function Cotizar({ tipos }) {
   const guardar = async () => {
     if (!proyectoId || !res) return;
     setMsg('Guardando…');
-    const { error: e1 } = await supabase.from('cotizacion_modulos').delete().eq('proyecto_id', proyectoId);
-    const { error: e2 } = e1 ? { error: e1 } : await supabase.from('cotizacion_modulos').insert(validas.map((f, i) => ({
+    // Primero se guarda lo nuevo y después se quita lo anterior: si se corta en el medio, no se pierde nada.
+    const { data: nuevos, error: e1 } = await supabase.from('cotizacion_modulos').insert(validas.map((f, i) => ({
       proyecto_id: proyectoId, modulo_tipo_id: f.modulo_tipo_id, ml: Number(f.ml), cantidad: Number(f.cantidad) || 1,
-      con_terminacion: f.con_terminacion, con_instalacion: f.con_instalacion, descripcion: f.descripcion || null, orden: i })));
+      con_terminacion: f.con_terminacion, con_instalacion: f.con_instalacion, descripcion: f.descripcion || null, orden: i }))).select('id');
+    const { error: e2 } = e1 ? { error: e1 } : await supabase.from('cotizacion_modulos').delete().eq('proyecto_id', proyectoId).not('id', 'in', `(${nuevos.map(n => n.id).join(',')})`);
     const { error: e3 } = e2 ? { error: e2 } : await supabase.from('proyectos').update({ valor_estimado: res.precio_sin_iva, fecha_entrega_estimada: res.fecha_entrega_estimada }).eq('id', proyectoId);
     const hi = res.horas_por_etapa?.instalacion || 0;
     if (!e3) await supabase.from('ordenes_trabajo').update({ horas_fabricacion_estimadas: res.horas_total - hi, horas_instalacion_estimadas: hi, horas_estimadas: res.horas_total }).eq('proyecto_id', proyectoId);

@@ -6,6 +6,9 @@
 - **Respaldo horario** de los datos en un bucket privado, con relectura de cada copia (`respaldo-datos`, `docs/restaurar-respaldo.md`).
 - **Drive**: Compras avisa si hay facturas sin copia y permite reconectar Google; Guatambú lo muestra en la Oficina.
 - `zebrano-cotizador-prueba` vuelve a 410.
+- **Guardado**: si una escritura falla, aparece un aviso que queda hasta cerrarlo. Cotizar por módulos guarda lo nuevo antes de quitar lo anterior.
+- Si el respaldo horario se atrasa más de 2 horas, Zebrano lo muestra en la Oficina.
+- Borrado el esquema `respaldo_20261021` (la base pasó de 166 a 33 MB). El log de cron guarda 14 días.
 
 ## 21/12/2026 — Mejoras comerciales (orden #22)
 - **Embudo con seguimiento a los 2, 5 y 10 días**: cada consulta (proyecto en Prospecto) y cotización abierta (Cotizado, o prospecto "cotizado") tiene sus seguimientos. `embudo_programar()` arma el borrador (voseo, directo) como propuesta de Cedro y el ciclo diario de `agente-zebrano` la pasa a Alfred. **No se envía nada**: aprobarla (Oficina o Alfred) la registra y avisa que hay que mandarla a mano (WhatsApp Business no está conectado). Uno por vez; pasados 30 días o si es histórico queda "Frío" sin seguimiento automático. Reemplaza al seguimiento mensual de 7 días.

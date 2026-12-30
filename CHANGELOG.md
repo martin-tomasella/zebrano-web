@@ -1,5 +1,12 @@
 # Changelog
 
+## 30/12/2026 — Arreglos de la auditoría de servicio
+- **Acceso**: desactivar a un empleado ahora le quita el rol en la base, bloquea su cuenta y cierra sus sesiones. Solo un admin cambia rol, cuenta o estado (`20261230_seguridad_roles_activo.sql`).
+- **Cotizador**: los PDF se abren sin ejecutar código incrustado (`isEvalSupported: false`). Dependencias actualizadas sin cambios de versión mayor.
+- **Respaldo horario** de los datos en un bucket privado, con relectura de cada copia (`respaldo-datos`, `docs/restaurar-respaldo.md`).
+- **Drive**: Compras avisa si hay facturas sin copia y permite reconectar Google; Guatambú lo muestra en la Oficina.
+- `zebrano-cotizador-prueba` vuelve a 410.
+
 ## 21/12/2026 — Mejoras comerciales (orden #22)
 - **Embudo con seguimiento a los 2, 5 y 10 días**: cada consulta (proyecto en Prospecto) y cotización abierta (Cotizado, o prospecto "cotizado") tiene sus seguimientos. `embudo_programar()` arma el borrador (voseo, directo) como propuesta de Cedro y el ciclo diario de `agente-zebrano` la pasa a Alfred. **No se envía nada**: aprobarla (Oficina o Alfred) la registra y avisa que hay que mandarla a mano (WhatsApp Business no está conectado). Uno por vez; pasados 30 días o si es histórico queda "Frío" sin seguimiento automático. Reemplaza al seguimiento mensual de 7 días.
 - **Cotizar por módulos → Plantillas y Lista de precios**: cocina, interior y frente de placard, vestidor, vanitory, mueble de TV, biblioteca, estante, escritorio y mesa, por metro lineal o unidad, cliente final o gremio, con o sin factura, en pesos y dólares. "Guardar en Cotizado" crea el cliente y el proyecto y lo mete en el embudo. Los precios solo cambian aprobando una propuesta de Nogal (`cotiz_proponer_precios`, trigger `propuesta_precio_au`). La lista inicial (8 plantillas, mediana por metro de presupuestos reales de mayo–julio 2026) está esperando el dale; escritorio y mesa no tienen precio.

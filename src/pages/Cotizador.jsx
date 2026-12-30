@@ -39,7 +39,7 @@ export function girar(src) {
 export async function pdfAJpegs(file) {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf')
   pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'
-  const doc = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise
+  const doc = await pdfjs.getDocument({ data: await file.arrayBuffer(), isEvalSupported: false }).promise
   const out = []
   for (let i = 1; i <= Math.min(doc.numPages, 4); i++) {
     const page = await doc.getPage(i)

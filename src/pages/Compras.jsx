@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { supabase } from '../lib/supabase';
+import { authFetch } from '../lib/authFetch';
 import { Layout, Topbar, PageContent, Icon } from '../components/Layout';
 import { Badge, EmptyState, Spinner, KpiCard } from '../components/ui';
 import { Necesidades, Stock } from '../components/StockCompras';
@@ -52,6 +53,16 @@ export default function Compras() {
     setToast(errores.length ? { tone: 'danger', text: errores.join(' · ') } : { tone: 'success', text: `${files.length} factura(s) leída(s). Revisalas y confirmá.` });
   };
 
+  // Facturas con más de un día sin copia: el permiso de Google venció (facturas-drive reintenta todos los días).
+  const sinDrive = facturas.filter(f => f.estado !== 'descartada' && !f.drive_url && Date.now() - new Date(f.created_at) > 864e5).length;
+  const conectarDrive = async () => {
+    const w = window.open('', '_blank'); // se abre antes del await para que el navegador no lo bloquee
+    const r = await authFetch(`${process.env.REACT_APP_SUPABASE_URL}/functions/v1/google-oauth-callback`, { method: 'POST' }).then(x => x.json()).catch(() => ({}));
+    if (r.url && w) { w.location = r.url; return; }
+    w?.close();
+    setToast({ tone: 'danger', text: r.url ? 'El navegador bloqueó la ventana de Google. Permití las ventanas emergentes y probá de nuevo.' : r.error || 'No se pudo iniciar la conexión con Google.' });
+  };
+
   const conteo = useMemo(() => Object.fromEntries(ESTADOS.map(([k]) => [k, facturas.filter(f => f.estado === k).length])), [facturas]);
   const lista = facturas.filter(f => (filtro === 'todas' ? f.estado !== 'descartada' : f.estado === filtro) && (!q || `${f.proveedores?.nombre} ${f.numero} ${f.comprador_nombre}`.toLowerCase().includes(q.toLowerCase())));
   const preciosF = precios.filter(p => !q || `${p.nombre} ${p.categoria}`.toLowerCase().includes(q.toLowerCase()));
@@ -67,6 +78,10 @@ export default function Compras() {
           <button className="btn btn-primary" onClick={() => input.current.click()} disabled={!!subiendo}><Icon name="upload_file" />Cargar facturas</button>
         </>} />
       <PageContent>
+        {sinDrive > 0 && <div role="alert" className="card flex flex-wrap items-center gap-3 mb-5 p-4">
+          <Icon name="cloud_off" /><span className="flex-1 min-w-[220px]">{sinDrive === 1 ? 'Hay 1 factura' : `Hay ${sinDrive} facturas`} sin copia en Google Drive. Reconectá la cuenta y se suben solas en el próximo reintento (todos los días a las 19:15).</span>
+          <button className="btn btn-secondary btn-sm" onClick={conectarDrive}><Icon name="add_to_drive" />Reconectar Google Drive</button>
+        </div>}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-5">
           <KpiCard label="Por revisar" value={conteo.pendiente || 0} icon="pending_actions" tone="warning" onClick={() => { setTab('facturas'); setFiltro('pendiente'); }} />
           <KpiCard label="Comprado este mes (neto)" value={$(compradoMes)} icon="shopping_cart" />
